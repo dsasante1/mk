@@ -18,10 +18,10 @@ import DOMPurify from "dompurify";
 import { api, type Settings, type SpeechInfo } from "./api";
 import { icons } from "./icons";
 import { render } from "./markdown";
-import { autoVoice, PiperEngine, SystemEngine, systemVoices, voiceLabel, type Engine } from "./speech-engine";
+import { autoChoice, ClipEngine, parseVoice, SystemEngine, systemVoices, usable, voiceLabel, voiceSetting, type Engine } from "./speech-engine";
 import { noRules, parseRules, speakable, type Rules } from "./speech-rules";
 import { relocate, sentences } from "./speech-text";
-import { baseName } from "./text";
+import { baseName, trimEndOf } from "./text";
 
 export interface Sentence {
   /** As shown on the page. */
@@ -61,7 +61,7 @@ function rangeOf(nodes: Text[], from: number, to: number): Range {
   return r;
 }
 
-const sectionName = (text: string) => text.trim().replace(/[.:]+$/, "").toLowerCase();
+const sectionName = (text: string) => trimEndOf(text.trim(), ".:").toLowerCase();
 
 /** Every sentence under `root`, in reading order, with the rules applied. */
 export function collect(root: HTMLElement, rules: Rules, skipCode: boolean): Sentence[] {
@@ -165,6 +165,8 @@ export interface ReaderHooks {
   /** Whether the editor is on screen, so it should follow the reading. */
   editorShown(): boolean;
   toast(message: string, ms?: number): void;
+  /** Settings changes reach the Rust side; engines are found from what it has. */
+  saved(): Promise<void>;
   /** Reading started, paused or stopped. */
   changed(): void;
 }
@@ -311,11 +313,23 @@ export class Reader {
     if (!(await this.ensureEngine())) return;
     this.sampling = true;
     this.engine!.setRate(this.hooks.settings().speechRate || 1);
-    this.engine!.speak([`This is how mk will read your documents, with ${this.engine!.label.replace(/[-_]/g, " ")}.`], 0);
+    // "Emma (British English, female)" is said as "Emma".
+    const label = this.engine!.label;
+    const paren = label.endsWith(")") ? label.indexOf("(") : -1;
+    const who = (paren > 0 ? label.slice(0, paren).trimEnd() : label).replace(/[-_]/g, " ");
+    this.engine!.speak([`This is how mk will read your documents, with ${who}.`], 0);
+  }
+
+  /** Look for the engines again next time they are needed. */
+  forgetInfo() {
+    this.info = null;
   }
 
   async speechInfo(): Promise<SpeechInfo> {
-    this.info ??= await api.speechInfo().catch(() => ({ piper: null, voices: [] }));
+    if (!this.info) {
+      await this.hooks.saved();
+      this.info = await api.speechInfo().catch((): SpeechInfo => ({ engines: [] }));
+    }
     return this.info;
   }
 
@@ -425,23 +439,30 @@ export class Reader {
       done: () => this.finished(),
       error: (m: string) => this.failed(m),
     };
-    if (want.startsWith("system:")) {
-      this.engine = new SystemEngine(want.slice(7), events);
+    const asked = parseVoice(want);
+    if (asked?.engine === "system") {
+      this.engine = new SystemEngine(asked.voice, events);
     } else {
       const info = await this.speechInfo();
-      let voice = want ? info.voices.find((v) => v.path === want) ?? null : null;
-      if (want && !voice && info.voices.length) this.hooks.toast("The chosen voice is no longer installed; using another.", 4000);
-      voice ??= info.piper ? autoVoice(info.voices) : null;
-      if (info.piper && voice) {
-        this.engine = new PiperEngine(voice, events);
+      const ready = usable(info);
+      let pick: ReturnType<typeof autoChoice> = null;
+      if (asked) {
+        const engine = ready.find((e) => e.id === asked.engine);
+        const voice = engine?.voices.find((v) => v.id === asked.voice);
+        if (engine && voice) pick = { engine, voice };
+        else if (ready.length) this.hooks.toast("The chosen voice is no longer available; using another.", 4000);
+      }
+      pick ??= autoChoice(info);
+      if (pick) {
+        this.engine = new ClipEngine(pick.engine.id, pick.voice, events);
       } else if (typeof speechSynthesis !== "undefined") {
         if (!this.warnedFallback) {
           this.warnedFallback = true;
-          this.hooks.toast(info.piper ? "No piper voice found; using the system voice." : "piper is not installed; using the system voice. See Settings, Read aloud.", 5000);
+          this.hooks.toast("No speech engine is installed; using the system voice. See Settings, Read aloud.", 5000);
         }
         this.engine = new SystemEngine(null, events);
       } else {
-        this.hooks.toast("No voice is available. Install piper and a voice; see Settings, Read aloud.", 6000);
+        this.hooks.toast("No voice is available. Install piper or Kokoro; see Settings, Read aloud.", 6000);
         return false;
       }
     }
@@ -569,19 +590,21 @@ export class Reader {
     scope.textContent = this.scope === "end" ? "To the end" : "This section";
     scope.dataset.tip = this.scope === "end" ? "Reading on to the end; click to stop at the end of this section" : "Stopping at the end of this section; click to read on to the end";
     let section = "";
-    for (let k = Math.min(i, this.spoken.length - 1); k >= 0; k--) if (this.spoken[k].heading) { section = this.spoken[k].text.replace(/[.:]+$/, ""); break; }
+    for (let k = Math.min(i, this.spoken.length - 1); k >= 0; k--) if (this.spoken[k].heading) { section = trimEndOf(this.spoken[k].text, ".:"); break; }
     const where = `${i + 1} / ${this.spoken.length}`;
     status.textContent = this.waiting && playing ? "Preparing the voice…" : this.state === "paused" ? `Paused · ${where}` : section ? `${section} · ${where}` : where;
-    status.title = this.engine ? `Voice: ${voiceLabel(this.engine.label)}` : "";
+    status.title = this.engine ? `Voice: ${this.engine.label}` : "";
     this.hooks.changed();
   }
 }
 
-/** For the Settings dialog: the voices to offer, piper's first. */
+/** For the Settings dialog: each engine's voices, in engine order, then the webview's. */
 export async function voiceChoices(reader: Reader): Promise<{ value: string; label: string }[]> {
   const info = await reader.speechInfo();
   const out = [{ value: "", label: "Automatic" }];
-  if (info.piper) for (const v of info.voices) out.push({ value: v.path, label: voiceLabel(v.name) });
-  for (const v of systemVoices()) out.push({ value: `system:${v.name}`, label: `System: ${v.name}` });
+  for (const e of usable(info)) {
+    for (const v of e.voices) out.push({ value: voiceSetting(e.id, v.id), label: `${e.name}: ${voiceLabel(e.id, v.name)}` });
+  }
+  for (const v of systemVoices()) out.push({ value: voiceSetting("system", v.name), label: `System: ${v.name}` });
   return out;
 }

@@ -1,0 +1,863 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`text scanning keeps its output > rule labels, slugs and paths 1`] = `
+[
+  [
+    "PronounVerbAgreement",
+    "Pronoun Verb Agreement",
+  ],
+  [
+    "AnA",
+    "An A",
+  ],
+  [
+    "HTMLParser",
+    "HTML Parser",
+  ],
+  [
+    "ABCDef",
+    "ABC Def",
+  ],
+  [
+    "AAbBCc",
+    "A Ab B Cc",
+  ],
+  [
+    "ABcDEf",
+    "A Bc D Ef",
+  ],
+  [
+    "lower",
+    "lower",
+  ],
+  [
+    "A",
+    "A",
+  ],
+  [
+    "XMLHttpRequest",
+    "XML Http Request",
+  ],
+  [
+    "SpellCheck",
+    "Spell Check",
+  ],
+  [
+    "ID",
+    "ID",
+  ],
+]
+`;
+
+exports[`text scanning keeps its output > rule labels, slugs and paths 2`] = `
+[
+  [
+    "Hello World",
+    "hello-world",
+  ],
+  [
+    "<b>Bold</b> text",
+    "bold-text",
+  ],
+  [
+    "a < b > c",
+    "a--c",
+  ],
+  [
+    "<<x>",
+    "",
+  ],
+  [
+    "<unclosed",
+    "unclosed",
+  ],
+  [
+    "x<y",
+    "xy",
+  ],
+  [
+    "Ünïcödé & más",
+    "ünïcödé--más",
+  ],
+  [
+    "  trim me  ",
+    "trim-me",
+  ],
+  [
+    "tabs	here",
+    "tabs-here",
+  ],
+  [
+    "<a><b>",
+    "",
+  ],
+  [
+    "<>empty",
+    "empty",
+  ],
+  [
+    "5 > 3 < 4",
+    "5--3--4",
+  ],
+]
+`;
+
+exports[`text scanning keeps its output > rule labels, slugs and paths 3`] = `
+[
+  [
+    "a.md",
+    true,
+  ],
+  [
+    "a.md?x=1",
+    true,
+  ],
+  [
+    "a.md#top",
+    true,
+  ],
+  [
+    "a.txt#x.md",
+    false,
+  ],
+  [
+    "dir/a.markdown",
+    true,
+  ],
+  [
+    "A.MD",
+    true,
+  ],
+  [
+    "a.md
+?x",
+    false,
+  ],
+  [
+    "a?b
+c.md",
+    true,
+  ],
+  [
+    "a#b
+c.md",
+    true,
+  ],
+  [
+    "a.md #x",
+    false,
+  ],
+  [
+    "noext",
+    false,
+  ],
+  [
+    "a.mdx",
+    true,
+  ],
+  [
+    "q?.md",
+    false,
+  ],
+  [
+    "#hash.md",
+    false,
+  ],
+]
+`;
+
+exports[`text scanning keeps its output > rule labels, slugs and paths 4`] = `
+[
+  [
+    "/docs",
+    "a.md?x#y",
+    "/docs/a.md",
+  ],
+  [
+    "/docs",
+    "../b.md#top",
+    "/b.md",
+  ],
+  [
+    "/docs",
+    "c?d
+e.md",
+    "/docs/c?d
+e.md",
+  ],
+  [
+    "C:\\notes",
+    "x.md#h",
+    "C:\\notes\\x.md",
+  ],
+  [
+    "/docs",
+    "%E2%9C%93.md?q",
+    "/docs/✓.md",
+  ],
+]
+`;
+
+exports[`text scanning keeps its output > sentences and their boundaries 1`] = `
+[
+  [
+    "One. Two! Three? Four… Five.",
+    [
+      "One.",
+      "Two!",
+      "Three?",
+      "Four… Five.",
+    ],
+  ],
+  [
+    "He said "Stop." Then left.",
+    [
+      "He said "Stop."",
+      "Then left.",
+    ],
+  ],
+  [
+    "Mr. Mensah v. Mensah held so. Next.",
+    [
+      "Mr. Mensah v. Mensah held so.",
+      "Next.",
+    ],
+  ],
+  [
+    "P.S. Investment Ltd won. L.C.B. Gower wrote.",
+    [
+      "P.S. Investment Ltd won.",
+      "L.C.B. Gower wrote.",
+    ],
+  ],
+  [
+    "(See note.) After.",
+    [
+      "(See note.)",
+      "After.",
+    ],
+  ],
+  [
+    "e.g. this. That.",
+    [
+      "e.g. this.",
+      "That.",
+    ],
+  ],
+  [
+    "Ends with dots... Next one.",
+    [
+      "Ends with dots...",
+      "Next one.",
+    ],
+  ],
+  [
+    "No space.Next",
+    [
+      "No space.Next",
+    ],
+  ],
+  [
+    "Quote.” Next ‘one’.) And.",
+    [
+      "Quote.”",
+      "Next ‘one’.)",
+      "And.",
+    ],
+  ],
+  [
+    "x . y. z",
+    [
+      "x . y. z",
+    ],
+  ],
+  [
+    "A.
+
+B.",
+    [
+      "A.
+
+B.",
+    ],
+  ],
+  [
+    "Trailing space.   ",
+    [
+      "Trailing space.",
+    ],
+  ],
+  [
+    "?!. Odd.",
+    [
+      "?!.",
+      "Odd.",
+    ],
+  ],
+  [
+    "“Mr.” said. Done.",
+    [
+      "“Mr.” said.",
+      "Done.",
+    ],
+  ],
+  [
+    "[a.] b.",
+    [
+      "[a.] b.",
+    ],
+  ],
+  [
+    "a.” ” b.",
+    [
+      "a.” ” b.",
+    ],
+  ],
+]
+`;
+
+exports[`text scanning keeps its output > sentences and their boundaries 2`] = `
+[
+  [
+    "One. Two! Three? Four… Five.",
+    [
+      5,
+      10,
+      17,
+      23,
+    ],
+  ],
+  [
+    "He said "Stop." Then left.",
+    [
+      16,
+    ],
+  ],
+  [
+    "Mr. Mensah v. Mensah held so. Next.",
+    [
+      4,
+      14,
+      30,
+    ],
+  ],
+  [
+    "P.S. Investment Ltd won. L.C.B. Gower wrote.",
+    [
+      5,
+      25,
+      32,
+    ],
+  ],
+  [
+    "(See note.) After.",
+    [
+      12,
+    ],
+  ],
+  [
+    "e.g. this. That.",
+    [
+      5,
+      11,
+    ],
+  ],
+  [
+    "Ends with dots... Next one.",
+    [
+      18,
+    ],
+  ],
+  [
+    "No space.Next",
+    [],
+  ],
+  [
+    "Quote.” Next ‘one’.) And.",
+    [
+      8,
+      21,
+    ],
+  ],
+  [
+    "x . y. z",
+    [
+      4,
+      7,
+    ],
+  ],
+  [
+    "A.
+
+B.",
+    [
+      4,
+    ],
+  ],
+  [
+    "Trailing space.   ",
+    [
+      18,
+    ],
+  ],
+  [
+    "?!. Odd.",
+    [
+      4,
+    ],
+  ],
+  [
+    "“Mr.” said. Done.",
+    [
+      6,
+      12,
+    ],
+  ],
+  [
+    "[a.] b.",
+    [
+      5,
+    ],
+  ],
+  [
+    "a.” ” b.",
+    [
+      4,
+    ],
+  ],
+  [
+    "One. Two",
+    [
+      5,
+    ],
+  ],
+  [
+    "a.. b",
+    [
+      4,
+    ],
+  ],
+  [
+    "a.x. b",
+    [
+      5,
+    ],
+  ],
+  [
+    "Hi!" Then",
+    [
+      5,
+    ],
+  ],
+  [
+    "x.)] y",
+    [
+      5,
+    ],
+  ],
+  [
+    "x.” ‘y",
+    [
+      4,
+    ],
+  ],
+  [
+    "…  z",
+    [
+      3,
+    ],
+  ],
+  [
+    "no stop here",
+    [],
+  ],
+  [
+    "end.",
+    [],
+  ],
+  [
+    ". . .",
+    [
+      2,
+      4,
+    ],
+  ],
+  [
+    "a.
+	b",
+    [
+      4,
+    ],
+  ],
+  [
+    "a.)",
+    [],
+  ],
+  [
+    "?!?  ok",
+    [
+      5,
+    ],
+  ],
+]
+`;
+
+exports[`text scanning keeps its output > speakable and tidy 1`] = `
+[
+  [
+    "A → B",
+    "A, then B",
+    "A, then B",
+    "A → B",
+  ],
+  [
+    "A→B",
+    "A, then B",
+    "A, then B",
+    "A→B",
+  ],
+  [
+    "→ starts here",
+    "then starts here",
+    "then starts here",
+    "→ starts here",
+  ],
+  [
+    "ends here →",
+    "ends here, then",
+    "ends here, then",
+    "ends here →",
+  ],
+  [
+    "x. → y",
+    "x. then y",
+    "x. then y",
+    "x. → y",
+  ],
+  [
+    "a , → b",
+    "a, then b",
+    "a, then b",
+    "a, → b",
+  ],
+  [
+    "a ⇒ b ⟶ c",
+    "a, then b, then c",
+    "a, then b, then c",
+    "a ⇒ b ⟶ c",
+  ],
+  [
+    "from ← to",
+    "from from to",
+    "from from to",
+    "from ← to",
+  ],
+  [
+    "x ≤ 5 and y ≥ 3",
+    "x at most 5 and y at least 3",
+    "x at most 5 and y at least 3",
+    "x ≤ 5 and y ≥ 3",
+  ],
+  [
+    "a≠b",
+    "a is not b",
+    "a is not b",
+    "a≠b",
+  ],
+  [
+    "a  ≠  b",
+    "a is not b",
+    "a is not b",
+    "a ≠ b",
+  ],
+  [
+    "one • two · three",
+    "one, two, three",
+    "one, two, three",
+    "one • two · three",
+  ],
+  [
+    "•lead",
+    "lead",
+    "lead",
+    "•lead",
+  ],
+  [
+    "Tom & Jerry",
+    "Tom and Jerry",
+    "Tom and Jerry",
+    "Tom & Jerry",
+  ],
+  [
+    "AT&T",
+    "AT&T",
+    "A T&T",
+    "AT&T",
+  ],
+  [
+    "a &b",
+    "a &b",
+    "a &b",
+    "a &b",
+  ],
+  [
+    "yes – no — maybe",
+    "yes, no, maybe",
+    "yes, no, maybe",
+    "yes – no — maybe",
+  ],
+  [
+    "a–b",
+    "a–b",
+    "a–b",
+    "a–b",
+  ],
+  [
+    "a — b — c",
+    "a, b, c",
+    "a, b, c",
+    "a — b — c",
+  ],
+  [
+    "( , )",
+    "",
+    "",
+    "",
+  ],
+  [
+    "(; text)",
+    "(text)",
+    "(text)",
+    "(text)",
+  ],
+  [
+    "(text ,)",
+    "(text)",
+    "(text)",
+    "(text)",
+  ],
+  [
+    "a ( ) b",
+    "a  b",
+    "a  b",
+    "a  b",
+  ],
+  [
+    "a  ( : )  .",
+    "a.",
+    "a.",
+    "a.",
+  ],
+  [
+    "Wait , what ?",
+    "Wait, what?",
+    "Wait, what?",
+    "Wait, what?",
+  ],
+  [
+    "end.. here",
+    "end. here",
+    "end. here",
+    "end. here",
+  ],
+  [
+    "so... on",
+    "so. on",
+    "so. on",
+    "so. on",
+  ],
+  [
+    "x....",
+    "x.",
+    "x.",
+    "x.",
+  ],
+  [
+    ", leading",
+    "leading",
+    "leading",
+    "leading",
+  ],
+  [
+    ";: leading",
+    "leading",
+    "leading",
+    "leading",
+  ],
+  [
+    "( spaced )",
+    "(spaced)",
+    "(spaced)",
+    "(spaced)",
+  ],
+  [
+    "a,,, b",
+    "a, b",
+    "a, b",
+    "a, b",
+  ],
+  [
+    "done. , next",
+    "done. next",
+    "done. next",
+    "done. next",
+  ],
+  [
+    "e.g. this",
+    "for example, this",
+    "for example, this",
+    "e.g. this",
+  ],
+  [
+    "i.e., that",
+    "that is, that",
+    "that is, that",
+    "i.e. that",
+  ],
+  [
+    "etc.",
+    "and so on.",
+    "and so on.",
+    "etc.",
+  ],
+  [
+    "etc. more",
+    "and so on more",
+    "and so on more",
+    "etc. more",
+  ],
+  [
+    "A vs. B",
+    "A versus B",
+    "A versus B",
+    "A vs. B",
+  ],
+  [
+    "A vs B",
+    "A versus B",
+    "A versus B",
+    "A vs B",
+  ],
+  [
+    "3 × 4",
+    "3 times 4",
+    "3 times 4",
+    "3 × 4",
+  ],
+  [
+    "~5 km",
+    "about 5 km",
+    "about 5 km",
+    "~5 km",
+  ],
+  [
+    "≈ 10",
+    "about 10",
+    "about 10",
+    "≈ 10",
+  ],
+  [
+    "US$5m",
+    "5 million US dollars",
+    "5 million U S dollars",
+    "US$5m",
+  ],
+  [
+    "$ 3,000 bn",
+    "3,000 billion dollars",
+    "3,000 billion dollars",
+    "$ 3,000 bn",
+  ],
+  [
+    "£2k",
+    "2 thousand pounds",
+    "2 thousand pounds",
+    "£2k",
+  ],
+  [
+    "€1.5",
+    "1.5 euros",
+    "1.5 euros",
+    "€1.5",
+  ],
+  [
+    "lender/borrower",
+    "lender or borrower",
+    "lender or borrower",
+    "lender/borrower",
+  ],
+  [
+    "agreement / end",
+    "agreement or end",
+    "agreement or end",
+    "agreement / end",
+  ],
+  [
+    "Call SSNIT → ECOWAS & AU",
+    "Call SSNIT, then ECOWAS and AU",
+    "Call S S N I T, then E C O W A S and A U",
+    "Call SSNIT → ECOWAS & AU",
+  ],
+  [
+    "a	→
+b",
+    "a, then b",
+    "a, then b",
+    "a → b",
+  ],
+  [
+    "  many   spaces  ",
+    "many spaces",
+    "many spaces",
+    "many spaces",
+  ],
+  [
+    "( a ( , ) b )",
+    "(a  b)",
+    "(a  b)",
+    "(a  b)",
+  ],
+  [
+    "tab	,	comma",
+    "tab, comma",
+    "tab, comma",
+    "tab, comma",
+  ],
+  [
+    "→ → →",
+    "then, then, then",
+    "then, then, then",
+    "→ → →",
+  ],
+  [
+    "– leading dash",
+    "– leading dash",
+    "– leading dash",
+    "– leading dash",
+  ],
+  [
+    "a — ",
+    "a,",
+    "a,",
+    "a —",
+  ],
+  [
+    "?!",
+    "?!",
+    "?!",
+    "?!",
+  ],
+  [
+    "",
+    "",
+    "",
+    "",
+  ],
+  [
+    "   ",
+    "",
+    "",
+    "",
+  ],
+]
+`;
