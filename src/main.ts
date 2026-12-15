@@ -31,7 +31,7 @@ import { SectionNav } from "./section-nav";
 import { SettingsDialog } from "./settings-ui";
 import { icons } from "./icons";
 import {
-  baseName, countWords, detectEol, dirName, isExternal, isMarkdownPath, readingMinutes,
+  baseName, countWords, detectEol, dirName, hasExtension, isExternal, isMarkdownPath, readingMinutes,
   resolvePath, tildify, toggleTask, withEol, type Eol,
 } from "./text";
 
@@ -921,7 +921,7 @@ async function saveAs(): Promise<boolean> {
     defaultPath: t.path ?? (home ? `${home}/Untitled.md` : "Untitled.md"),
   });
   if (!picked) return false;
-  const path = /\.[^/\\]+$/.test(baseName(picked)) ? picked : `${picked}.md`;
+  const path = hasExtension(baseName(picked)) ? picked : `${picked}.md`;
   const was = t.path;
   const ok = await writeTo(t, path);
   if (ok && path !== was) rememberRecent(path);

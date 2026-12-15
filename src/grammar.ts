@@ -40,7 +40,8 @@ export const GROUP_LABEL: Record<Group, string> = { spelling: "Spelling", gramma
 
 /** Split a rule's CamelCase name into words for display. */
 export function ruleLabel(rule: string): string {
-  return rule.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2");
+  // "HTMLParser" → "HTML Parser": a space before the capital that starts a word.
+  return rule.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])(?=[A-Z][a-z])/g, "$1 ");
 }
 
 /**

@@ -202,6 +202,9 @@ function applyRule(text: string, rule: Compiled): string {
 
 // ---------------------------------------------------------------- built-ins
 
+// A space run is matched only from its start, `(?<!\s)`: the same matches
+// as a bare `\s*`/`\s+` (a match never ends inside a run), but a long run of
+// spaces with no symbol after it is scanned once rather than once per space.
 const BUILT_IN: [RegExp, string][] = [
   [/\bhttps?:\/\/\S+|\bwww\.\S+\.\S+/gu, ""],                  // a URL read aloud helps no one
   [/\be\.g\.,?/gu, "for example,"],
@@ -209,20 +212,20 @@ const BUILT_IN: [RegExp, string][] = [
   [/\betc\.(?=\s*$)/gu, "and so on."],
   [/\betc\./gu, "and so on"],
   [/\bvs\.?(?=\s)/gu, "versus"],
-  [/\s*[→⇒⟶]\s*/gu, ", then "],
-  [/\s*←\s*/gu, " from "],
-  [/\s*≤\s*/gu, " at most "],
-  [/\s*≥\s*/gu, " at least "],
-  [/\s*≠\s*/gu, " is not "],
+  [/(?:(?<!\s)\s+)?[→⇒⟶]\s*/gu, ", then "],
+  [/(?:(?<!\s)\s+)?←\s*/gu, " from "],
+  [/(?:(?<!\s)\s+)?≤\s*/gu, " at most "],
+  [/(?:(?<!\s)\s+)?≥\s*/gu, " at least "],
+  [/(?:(?<!\s)\s+)?≠\s*/gu, " is not "],
   [/(\d)\s*×\s*(\d)/gu, "$1 times $2"],
   [/[~≈]\s*(?=\d)/gu, "about "],
-  [/\s*[•·]\s*/gu, ", "],
-  [/\s+&\s+/gu, " and "],
+  [/(?:(?<!\s)\s+)?[•·]\s*/gu, ", "],
+  [/(?<!\s)\s+&\s+/gu, " and "],
   [/US\$\s?(\d[\d,.]*)(?:\s?(m|bn|k)\b)?/gu, "$1 $2 US dollars"],
   [/\$\s?(\d[\d,.]*)(?:\s?(m|bn|k)\b)?/gu, "$1 $2 dollars"],
   [/£\s?(\d[\d,.]*)(?:\s?(m|bn|k)\b)?/gu, "$1 $2 pounds"],
   [/€\s?(\d[\d,.]*)(?:\s?(m|bn|k)\b)?/gu, "$1 $2 euros"],
-  [/\s+[–—]\s+/gu, ", "],
+  [/(?<!\s)\s+[–—]\s+/gu, ", "],
   [/(?<=\p{L})\/(?=\p{L})/gu, " or "],                         // lender/borrower
   [/(?<=\p{L})\s+\/\s+(?=\p{L})/gu, " or "],                  // agreement / end
 ];
@@ -244,15 +247,15 @@ function spellAcronyms(text: string, except: Set<string>): string {
 export function tidy(text: string): string {
   return text
     .replace(/\s+/g, " ")
-    .replace(/\(\s*[,;:]?\s*\)/g, "")                // a bracket emptied by the rules
+    .replace(/\(\s*(?:[,;:]\s*)?\)/g, "")            // a bracket emptied by the rules
     .replace(/\(\s*[,;]\s*/g, "(")
-    .replace(/\s*[,;]\s*\)/g, ")")
-    .replace(/\s+([,.;:!?)])/g, "$1")
+    .replace(/(?:(?<!\s)\s+)?[,;]\s*\)/g, ")")
+    .replace(/(?<!\s)\s+([,.;:!?)])/g, "$1")
     .replace(/\(\s+/g, "(")
     .replace(/,(\s*,)+/g, ",")
     .replace(/([.!?])\s*[,;]/g, "$1")
     .replace(/,\s*\./g, ".")
-    .replace(/\.{2,}(?!\.)/g, ".")
+    .replace(/\.{2,}/g, ".")
     .replace(/^[\s,;:]+/, "")
     .trim();
 }

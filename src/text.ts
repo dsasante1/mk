@@ -94,7 +94,7 @@ export function isExternal(href: string): boolean {
  * `/` resolves the same either way.
  */
 export function resolvePath(dir: string, rel: string): string {
-  let target = rel.replace(/[?#].*$/, "");
+  let target = beforeQuery(rel);
   try { target = decodeURIComponent(target); } catch { /* keep it raw */ }
   const win = /^[a-z]:[\\/]/i.exec(dir)?.[0].slice(0, 2) ?? (dir.startsWith("\\\\") ? "\\" : null);
   if (win === null) {
@@ -119,15 +119,62 @@ function normalise(segs: string[]): string[] {
 }
 
 export function isMarkdownPath(path: string): boolean {
-  return /\.(md|markdown|mdown|mkd|mkdn|mdx)$/i.test(path.replace(/[?#].*$/, ""));
+  return /\.(md|markdown|mdown|mkd|mkdn|mdx)$/i.test(beforeQuery(path));
 }
 
 /** GitHub's heading anchor: lower-cased, punctuation dropped, spaces to dashes. */
 export function slugify(text: string): string {
-  return text
-    .trim()
-    .toLowerCase()
-    .replace(/<[^>]*>/g, "")
+  return withoutTags(text.trim().toLowerCase())
     .replace(/[^\p{L}\p{N}\s_-]/gu, "")
     .replace(/\s/g, "-");
+}
+
+// These scan by hand where a regular expression would backtrack: each was
+// quadratic on long hostile input (SonarQube S8786), and a document is
+// hostile input. Each returns exactly what the regex it replaced did;
+// text-scanning.test.ts pins that.
+
+const LINE_END = /[\n\r\u2028\u2029]/;
+
+/**
+ * `s` without its query or fragment: cut at the first `?` or `#` on the last
+ * line. Was `s.replace(/[?#].*$/, "")`, whose `.` stops at a line end, so a
+ * `?` with a line end after it is kept.
+ */
+export function beforeQuery(s: string): string {
+  let lastLine = 0;
+  for (let i = s.length - 1; i >= 0; i--) if (LINE_END.test(s[i])) { lastLine = i + 1; break; }
+  for (let i = lastLine; i < s.length; i++) if (s[i] === "?" || s[i] === "#") return s.slice(0, i);
+  return s;
+}
+
+/** `s` with each `<…>` removed; a `<` that is never closed stays. Was `/<[^>]*>/g`. */
+export function withoutTags(s: string): string {
+  let out = "";
+  let at = 0;
+  for (;;) {
+    const open = s.indexOf("<", at);
+    if (open < 0) break;
+    const close = s.indexOf(">", open);
+    if (close < 0) break;
+    out += s.slice(at, open);
+    at = close + 1;
+  }
+  return out + s.slice(at);
+}
+
+/** `s` without any run of `chars` at its end. Was `s.replace(/[.:]+$/, "")` and the like. */
+export function trimEndOf(s: string, chars: string): string {
+  let end = s.length;
+  while (end > 0 && chars.includes(s[end - 1])) end--;
+  return s.slice(0, end);
+}
+
+/**
+ * Whether a file name has an extension: a `.` with something after it and no
+ * folder separator. Was `/\.[^/\\]+$/.test(name)`.
+ */
+export function hasExtension(name: string): boolean {
+  const lastSep = Math.max(name.lastIndexOf("/"), name.lastIndexOf("\\"));
+  return name.slice(lastSep + 1, -1).includes(".");
 }
