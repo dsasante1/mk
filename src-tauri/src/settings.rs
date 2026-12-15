@@ -49,9 +49,43 @@ pub struct Settings {
     pub speech_skip_code: bool,
     /// The piper program. Empty means look in the usual places.
     pub speech_piper: String,
+    /// The Python that has kokoro-onnx installed. Empty means the virtual
+    /// environment in `kokoro/.venv` in the settings folder.
+    pub speech_kokoro_python: String,
+    /// The Kokoro model (`kokoro-v1.0.onnx`), with its voices file
+    /// (`voices-v1.0.bin`) beside it. Empty means look in `kokoro/` in the
+    /// settings folder.
+    pub speech_kokoro_model: String,
+    /// More speech engines, beyond the built-in piper and Kokoro.
+    pub speech_engines: Vec<EngineSpec>,
     /// Keys a newer build wrote. Kept so a save cannot drop them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// A speech engine added in `settings.json`. mk runs one of two kinds:
+///
+/// - `command`: a program run once per sentence, like piper. The sentence goes
+///   in on stdin as one line. In `command`, `{voice}` becomes the chosen
+///   voice, `{text}` the sentence and `{output}` a WAV file to write; without
+///   `{output}`, the WAV is read from stdout.
+/// - `server`: a program started once and kept running, which reads and
+///   writes JSON one line at a time (see `engines.rs` and `kokoro_server.py`).
+///
+/// `voices` lists the voices to offer. A `server` with none is asked for its
+/// own; a `command` with none has one voice, the program's default.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EngineSpec {
+    /// Short and unique, e.g. `espeak`. Letters, digits, `-` and `_`.
+    pub id: String,
+    /// The name shown in Settings; the id if empty.
+    pub name: String,
+    /// `command` or `server`.
+    pub kind: String,
+    /// The program and its arguments. A leading `~/` is the home folder.
+    pub command: Vec<String>,
+    pub voices: Vec<String>,
 }
 
 impl Default for Settings {
@@ -75,6 +109,9 @@ impl Default for Settings {
             speech_rate: 1.0,
             speech_skip_code: true,
             speech_piper: String::new(),
+            speech_kokoro_python: String::new(),
+            speech_kokoro_model: String::new(),
+            speech_engines: Vec::new(),
             extra: Map::new(),
         }
     }

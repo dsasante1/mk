@@ -6,6 +6,7 @@ import DOMPurify from "dompurify";
 import markdownit from "markdown-it";
 import { api, DIALECTS, type Rule, type Settings, type SpeechInfo } from "./api";
 import { ruleLabel } from "./grammar";
+import { parseVoice, voiceSetting } from "./speech-engine";
 
 const inline = markdownit({ html: false, linkify: false });
 const SPEEDS = [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
@@ -30,6 +31,8 @@ export interface SettingsHooks {
     info(): Promise<SpeechInfo>;
     /** Say a line in the chosen voice. */
     sample(): void;
+    /** Drop what is known about the engines, so the next ask looks again. */
+    forget(): void;
   };
 }
 
@@ -37,7 +40,7 @@ export class SettingsDialog {
   private rules: Rule[] = [];
   private words: string[] = [];
   private voices: { value: string; label: string }[] = [];
-  private speechInfo: SpeechInfo = { piper: null, voices: [] };
+  private speechInfo: SpeechInfo = { engines: [] };
   private filter = "";
 
   constructor(private dlg: HTMLDialogElement, private hooks: SettingsHooks) {
@@ -58,6 +61,18 @@ export class SettingsDialog {
 
   private set(patch: Partial<Settings>) {
     this.hooks.onChange({ ...this.hooks.current(), ...patch });
+  }
+
+  /** A change to where an engine is: find the engines again and show what changed. */
+  private setEngine(patch: Partial<Settings>) {
+    this.set(patch);
+    void this.refreshSpeech();
+  }
+
+  private async refreshSpeech() {
+    this.hooks.speech.forget();
+    [this.voices, this.speechInfo] = await Promise.all([this.hooks.speech.choices(), this.hooks.speech.info()]);
+    if (this.dlg.open) this.build();
   }
 
   private build() {
@@ -90,20 +105,40 @@ export class SettingsDialog {
 
     // ---- read aloud ----
     body.append(h("h3", {}, "Read aloud"));
-    const voices = this.voices.some((v) => v.value === s.speechVoice)
+    const asked = parseVoice(s.speechVoice);
+    const chosen = asked ? voiceSetting(asked.engine, asked.voice) : "";
+    const voices = this.voices.some((v) => v.value === chosen)
       ? this.voices
-      : [...this.voices, { value: s.speechVoice, label: "Chosen voice (not found)" }];
-    body.append(this.select("Voice", s.speechVoice, voices.map((v) => [v.value, v.label]), (v) => this.set({ speechVoice: v })));
+      : [...this.voices, { value: chosen, label: "Chosen voice (not available)" }];
+    body.append(this.select("Voice", chosen, voices.map((v) => [v.value, v.label]), (v) => this.set({ speechVoice: v })));
     body.append(this.select("Speed", String(s.speechRate || 1), SPEEDS.map((r) => [String(r), `${r}×`]), (v) => this.set({ speechRate: Number(v) })));
     body.append(this.toggle("Skip code blocks", s.speechSkipCode, (v) => this.set({ speechSkipCode: v })));
-    body.append(this.text("piper program", s.speechPiper, this.speechInfo.piper ? `Found: ${this.speechInfo.piper}` : "Not found; give its path", (v) => this.set({ speechPiper: v.trim() })));
     const hear = h("button", {}, "Hear the voice");
     hear.onclick = () => this.hooks.speech.sample();
-    body.append(h("div", { class: "row" }, hear));
+    const recheck = h("button", {}, "Look for engines again");
+    recheck.onclick = () => void this.refreshSpeech();
+    body.append(h("div", { class: "row" }, hear, recheck));
+
+    // One line per engine: what it has, or why it cannot be used.
+    const engines = h("ul", { class: "hint engines" });
+    for (const e of this.speechInfo.engines) {
+      const state = e.problem ?? `${e.voices.length} voice${e.voices.length === 1 ? "" : "s"}`;
+      engines.append(h("li", { title: e.program ?? "" }, h("strong", {}, e.name), ` · ${state}`));
+    }
+    body.append(engines);
+    const engine = (id: string) => this.speechInfo.engines.find((e) => e.id === id);
+    const found = (id: string, otherwise: string) => {
+      const e = engine(id);
+      return e?.program ? `Found: ${e.program}` : otherwise;
+    };
+    body.append(this.text("piper program", s.speechPiper, found("piper", "Not found; give its path"), (v) => this.setEngine({ speechPiper: v.trim() })));
+    body.append(this.text("Kokoro Python", s.speechKokoroPython, found("kokoro", "kokoro/.venv in the settings folder"), (v) => this.setEngine({ speechKokoroPython: v.trim() })));
+    body.append(this.text("Kokoro model", s.speechKokoroModel, "kokoro/ in the settings folder", (v) => this.setEngine({ speechKokoroModel: v.trim() })));
     body.append(h("p", { class: "hint" },
-      this.speechInfo.piper
-        ? `${this.speechInfo.voices.length} piper voice${this.speechInfo.voices.length === 1 ? "" : "s"} found. Ctrl+Shift+Space reads from where you are; Alt+click a sentence in the preview to read from there. `
-        : "piper gives natural voices; without it mk uses the system's. Install piper and a voice, or give the path above. ",
+      "Ctrl+Shift+Space reads from where you are; Alt+click a sentence in the preview to read from there. ",
+      "piper and Kokoro give natural voices; without either, mk uses the system's. ",
+      "Kokoro needs a Python with kokoro-onnx and the model with its voices file beside it. ",
+      "Other engines can be added under ", h("code", {}, "speechEngines"), " in settings.json. ",
       "A ", h("code", {}, ".mk-speech.json"), " file beside your documents, or in a folder above them, sets how their text is read: words to say differently, sections to skip, and patterns to rewrite."));
 
     // ---- grammar ----

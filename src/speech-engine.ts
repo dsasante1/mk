@@ -1,21 +1,22 @@
-// The voices: piper through the Rust side, or the webview's own.
+// The voices: an engine on the Rust side (piper, Kokoro, or one added in
+// settings.json), or the webview's own.
 //
 // Both take a list of sentences and a place to start, say when each sentence
 // begins, and pause, resume and stop. The reader does not care which it has.
 //
-// piper is the good one. Each sentence is synthesised on the Rust side and
-// comes back as a WAV that an <audio> element plays, so a pause lands
+// The Rust-side engines are the good ones. Each sentence is synthesised there
+// and comes back as a WAV that an <audio> element plays, so a pause lands
 // mid-word and resume carries on from there. Speed is the element's playback
 // rate, with pitch kept: a speed change is heard at once and needs no new
 // audio. The next two sentences are made while the current one plays, which
 // is what keeps the reading gapless; recent ones are kept, so stepping back a
 // sentence replays instantly.
 //
-// The webview's speech is the fallback when piper is not installed. On macOS
+// The webview's speech is the fallback when no engine is installed. On macOS
 // and Windows its voices are the system's and good; on Linux WebKitGTK uses
 // Flite, which is clear but robotic.
 
-import { api } from "./api";
+import { api, type SpeechEngine, type SpeechInfo, type Voice } from "./api";
 
 export interface EngineEvents {
   /** Sentence `index` has begun. */
@@ -41,7 +42,8 @@ const AHEAD = 2;
 /** How many finished clips to keep, for stepping back. */
 const KEEP = 24;
 
-export class PiperEngine implements Engine {
+/** Sentences made by an engine on the Rust side, played as WAV clips. */
+export class ClipEngine implements Engine {
   readonly label: string;
   private audio = new Audio();
   private texts: string[] = [];
@@ -53,8 +55,8 @@ export class PiperEngine implements Engine {
   /** Resolves the wait on the clip now playing, so stop() can end it at once. */
   private finish: (() => void) | null = null;
 
-  constructor(private voice: { name: string; path: string }, private ev: EngineEvents) {
-    this.label = voice.name;
+  constructor(private engine: string, private voice: Voice, private ev: EngineEvents) {
+    this.label = voiceLabel(engine, voice.name);
   }
 
   speak(texts: string[], from: number) {
@@ -93,7 +95,7 @@ export class PiperEngine implements Engine {
       this.clips.set(text, p);
       return p;
     }
-    p = api.speechSay(text, this.voice.path).then((buf) => URL.createObjectURL(new Blob([buf], { type: "audio/wav" })));
+    p = api.speechSay(text, this.engine, this.voice.id).then((buf) => URL.createObjectURL(new Blob([buf], { type: "audio/wav" })));
     p.catch(() => this.clips.delete(text));
     this.clips.set(text, p);
     while (this.clips.size > KEEP) {
@@ -218,21 +220,67 @@ export class SystemEngine implements Engine {
   dispose() { this.stop(); }
 }
 
-/** A readable name for a piper model: "en_US-ryan-high" → "Ryan (US English, high)". */
-export function voiceLabel(name: string): string {
+/** What `speechVoice` asks for: an engine and one of its voices, or null for automatic. */
+export function parseVoice(setting: string): { engine: string; voice: string } | null {
+  if (!setting) return null;
+  // Engine ids are two or more characters, so a Windows path's "C:" is not one.
+  const m = /^([A-Za-z0-9_-]{2,}):(.*)$/s.exec(setting);
+  // A bare path is how older builds saved a piper voice.
+  return m ? { engine: m[1], voice: m[2] } : { engine: "piper", voice: setting };
+}
+
+export function voiceSetting(engine: string, voice: string): string {
+  return `${engine}:${voice}`;
+}
+
+const PIPER_LANGS: Record<string, string> = { en: "English", fr: "French", de: "German", es: "Spanish", pt: "Portuguese", it: "Italian", nl: "Dutch" };
+const KOKORO_LANGS: Record<string, string> = {
+  a: "American English", b: "British English", e: "Spanish", f: "French", h: "Hindi", i: "Italian", j: "Japanese", p: "Brazilian Portuguese", z: "Mandarin",
+};
+
+const title = (s: string) => s.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+
+/**
+ * A readable name for a voice: piper's "en_US-ryan-high" → "Ryan (US English,
+ * high)", Kokoro's "bf_emma" → "Emma (British English, female)". Other names
+ * are shown as they are.
+ */
+export function voiceLabel(engine: string, name: string): string {
+  if (engine === "kokoro") {
+    const k = /^([a-z])([fm])_(.+)$/.exec(name);
+    if (k && KOKORO_LANGS[k[1]]) return `${title(k[3])} (${KOKORO_LANGS[k[1]]}, ${k[2] === "f" ? "female" : "male"})`;
+    return name;
+  }
   const m = /^([a-z]{2,3})_([A-Z]{2})-(.+?)-(x_low|low|medium|high)$/.exec(name);
   if (!m) return name;
-  const lang = ({ en: "English", fr: "French", de: "German", es: "Spanish", pt: "Portuguese", it: "Italian", nl: "Dutch" } as Record<string, string>)[m[1]] ?? m[1];
-  const who = m[3].replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
-  return `${who} (${m[2]} ${lang}, ${m[4].replace("_", "-")})`;
+  return `${title(m[3])} (${m[2]} ${PIPER_LANGS[m[1]] ?? m[1]}, ${m[4].replace("_", "-")})`;
 }
 
 /**
- * The voice to use when Settings say "automatic": a British piper voice if
+ * The piper voice to use when Settings say "automatic": a British voice if
  * there is one, then a medium-quality one (several times faster to make than
  * a high one, which matters when each sentence is made as it is read), then
  * whatever there is.
  */
-export function autoVoice<T extends { name: string }>(voices: T[]): T | null {
+export function autoPiperVoice<T extends { name: string }>(voices: T[]): T | null {
   return voices.find((v) => v.name.startsWith("en_GB")) ?? voices.find((v) => v.name.endsWith("-medium")) ?? voices[0] ?? null;
+}
+
+/** The engines that can be used now. */
+export function usable(info: SpeechInfo): SpeechEngine[] {
+  return info.engines.filter((e) => !e.problem && e.voices.length > 0);
+}
+
+/**
+ * "Automatic": the first usable engine, in the order Settings lists them, in
+ * the voice it suggests.
+ */
+export function autoChoice(info: SpeechInfo): { engine: SpeechEngine; voice: Voice } | null {
+  for (const engine of usable(info)) {
+    const voice = engine.id === "piper"
+      ? autoPiperVoice(engine.voices)
+      : engine.voices.find((v) => v.id === engine.defaultVoice) ?? engine.voices[0];
+    if (voice) return { engine, voice };
+  }
+  return null;
 }
