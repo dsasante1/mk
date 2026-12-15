@@ -115,7 +115,8 @@ function saveSettingsSoon() {
   saveTimer = window.setTimeout(saveSettings, 400);
 }
 
-const speechKey = (s: Settings | undefined) => s ? `${s.speechVoice}|${s.speechRate}|${s.speechPiper}` : "";
+const speechKey = (s: Settings | undefined) =>
+  s ? JSON.stringify([s.speechVoice, s.speechRate, s.speechPiper, s.speechKokoroPython, s.speechKokoroModel, s.speechEngines]) : "";
 
 function applySettings(next: Settings) {
   const grammarWas = settings?.grammar;
@@ -1189,6 +1190,7 @@ async function boot() {
     editor: () => editor.view,
     editorShown: () => settings.view !== "preview",
     toast,
+    saved: () => savingSettings,
     changed() {
       const b = $("btn-read");
       b.classList.toggle("on", reader.active);
@@ -1209,6 +1211,7 @@ async function boot() {
       choices: () => voiceChoices(reader),
       info: () => reader.speechInfo(),
       sample: () => void reader.sample(),
+      forget: () => reader.forgetInfo(),
     },
   });
 

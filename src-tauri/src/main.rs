@@ -7,6 +7,7 @@
 //! thread (`grammar.rs`). Rendering, editing and every decision about what to
 //! show live in the TypeScript under `src/`.
 
+mod engines;
 mod grammar;
 mod settings;
 mod speech;
@@ -16,7 +17,7 @@ use serde::Serialize;
 use settings::Settings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 use tauri::{Manager, State};
 
@@ -34,6 +35,8 @@ struct AppState {
     ignored: Mutex<BTreeMap<String, BTreeSet<String>>>,
     recent: Mutex<Vec<String>>,
     places: Mutex<Vec<speech::Place>>,
+    /// Speech engines kept running between sentences, such as Kokoro.
+    servers: Arc<engines::Servers>,
 }
 
 fn config_of(s: &Settings, words: &[String]) -> Config {
@@ -276,24 +279,25 @@ fn recent_clear(state: State<'_, AppState>) -> Result<(), String> {
 
 // ---------------------------------------------------------------- read aloud
 
+/// Every speech engine and its voices. Asking a server engine for its voices
+/// may start it, so this runs off the main thread.
 #[tauri::command]
-fn speech_info(state: State<'_, AppState>) -> speech::Info {
-    let piper = state.settings.lock().unwrap().speech_piper.clone();
-    speech::info(&piper, &state.dir)
+async fn speech_info(state: State<'_, AppState>) -> Result<engines::Info, String> {
+    let cfg = engines::Config::new(&state.settings.lock().unwrap(), &state.dir);
+    let servers = state.servers.clone();
+    tauri::async_runtime::spawn_blocking(move || engines::info(&cfg, &servers)).await.map_err(|e| e.to_string())
 }
 
 /// One sentence as WAV bytes, sent as raw binary rather than JSON: a sentence
 /// of speech is a few hundred kilobytes, and the webview plays it as a blob.
 #[tauri::command]
-async fn speech_say(state: State<'_, AppState>, text: String, voice: String) -> Result<tauri::ipc::Response, String> {
-    let setting = state.settings.lock().unwrap().speech_piper.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let piper = speech::find_piper(&setting).ok_or_else(|| "piper is not installed".to_string())?;
-        speech::synthesize(&piper, Path::new(&voice), &text)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map(tauri::ipc::Response::new)
+async fn speech_say(state: State<'_, AppState>, text: String, engine: String, voice: String) -> Result<tauri::ipc::Response, String> {
+    let cfg = engines::Config::new(&state.settings.lock().unwrap(), &state.dir);
+    let servers = state.servers.clone();
+    tauri::async_runtime::spawn_blocking(move || engines::say(&cfg, &servers, &engine, &voice, &text))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(tauri::ipc::Response::new)
 }
 
 #[tauri::command]
@@ -338,6 +342,7 @@ fn main() {
         ignored: Mutex::new(settings::ignored_from(&dir)),
         recent: Mutex::new(settings::recent_from(&dir)),
         places: Mutex::new(speech::places_from(&dir)),
+        servers: Arc::new(engines::Servers::default()),
         settings: Mutex::new(s),
         words: Mutex::new(words),
         dir,

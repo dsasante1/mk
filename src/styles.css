@@ -400,6 +400,8 @@ dialog#settings h2 { margin: 0; font-size: 16px; }
 .row input { flex: 1; }
 .row button, .field button { border: 1px solid var(--border-strong); background: var(--bg-sunk); }
 .hint { color: var(--faint); font-weight: normal; text-transform: none; letter-spacing: 0; }
+.engines { list-style: none; padding: 0; margin: 6px 0 10px; font-size: 12.5px; line-height: 1.6; }
+.engines strong { color: var(--muted); font-weight: 600; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .chip-x { border: none; padding: 0 2px; font-size: 10px; color: var(--faint); }
 .rules { border: 1px solid var(--border); border-radius: 8px; max-height: 320px; overflow-y: auto; margin-top: 6px; }
