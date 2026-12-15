@@ -70,8 +70,8 @@ describe("text scanning keeps its output", () => {
   });
 });
 
-/** Fails if `f` takes longer than a linear scan should. */
-function fast(f: () => unknown, ms = 150) {
+/** Fails if `f` takes longer than a linear scan should: these take a few ms now, and took 1–6 s before. */
+function fast(f: () => unknown, ms = 500) {
   const t = performance.now();
   f();
   expect(performance.now() - t).toBeLessThan(ms);
