@@ -40,8 +40,10 @@ pub struct Settings {
     pub auto_save: bool,
     /// Harper rule overrides by rule name; absent means Harper's default.
     pub rules: BTreeMap<String, bool>,
-    /// Read aloud: a piper voice model's path, `system:<name>` for one of the
-    /// webview's own voices, or empty to choose automatically.
+    /// Read aloud: `<engine>:<voice>` (`piper:<model path>`, `kokoro:af_heart`,
+    /// `system:<name>` for one of the webview's own voices), or empty to
+    /// choose automatically. A bare model path, as older builds saved, is a
+    /// piper voice.
     pub speech_voice: String,
     /// Read-aloud speed, as a playback rate: 1 is the voice's own pace.
     pub speech_rate: f64,
@@ -56,8 +58,11 @@ pub struct Settings {
     /// (`voices-v1.0.bin`) beside it. Empty means look in `kokoro/` in the
     /// settings folder.
     pub speech_kokoro_model: String,
-    /// More speech engines, beyond the built-in piper and Kokoro.
-    pub speech_engines: Vec<EngineSpec>,
+    /// More speech engines, beyond the built-in piper and Kokoro: a list of
+    /// [`EngineSpec`]s, written by hand. Kept as raw JSON so that a mistake in
+    /// one entry neither drops the list on load nor erases it on the next
+    /// save; [`engine_specs`] reads each entry on its own.
+    pub speech_engines: Value,
     /// Keys a newer build wrote. Kept so a save cannot drop them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -88,6 +93,24 @@ pub struct EngineSpec {
     pub voices: Vec<String>,
 }
 
+/// Each entry of `speechEngines` with the id to show it under, read one at a
+/// time so that a mistake costs only its own entry, and says what is wrong.
+pub fn engine_specs(v: &Value) -> Vec<(String, Result<EngineSpec, String>)> {
+    let list = match v {
+        Value::Null => return Vec::new(),
+        Value::Array(list) => list,
+        _ => return vec![("speechEngines".into(), Err("speechEngines must be a list of engines".into()))],
+    };
+    list.iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            let id = entry.get("id").and_then(Value::as_str).map_or_else(|| format!("engine {}", i + 1), String::from);
+            let spec = serde_json::from_value::<EngineSpec>(entry.clone()).map_err(|e| format!("not a valid engine: {e}"));
+            (id, spec)
+        })
+        .collect()
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -111,7 +134,7 @@ impl Default for Settings {
             speech_piper: String::new(),
             speech_kokoro_python: String::new(),
             speech_kokoro_model: String::new(),
-            speech_engines: Vec::new(),
+            speech_engines: Value::Array(Vec::new()),
             extra: Map::new(),
         }
     }
@@ -290,6 +313,31 @@ mod tests {
         let back = load_from(&d);
         assert_eq!(back.extra.get("fromTheFuture"), Some(&serde_json::json!({ "a": 1 })));
         assert_eq!(back.theme, "dark");
+    }
+
+    #[test]
+    fn a_bad_engine_entry_survives_a_save_and_costs_only_itself() {
+        let d = scratch("engines");
+        let text = r#"{ "theme": "dark", "speechEngines": [
+            { "id": "espeak", "kind": "command", "command": ["espeak-ng"], "voices": "en" },
+            { "id": "say", "kind": "command", "command": ["say"] },
+            42
+        ] }"#;
+        let s = parse(text);
+        assert_eq!(s.theme, "dark");
+        save_to(&d, &s).unwrap();
+        let back = load_from(&d);
+        let want: Value = serde_json::from_str::<Value>(text).unwrap()["speechEngines"].clone();
+        assert_eq!(back.speech_engines, want, "kept exactly as written");
+        let specs = engine_specs(&back.speech_engines);
+        assert_eq!(specs.len(), 3);
+        assert_eq!(specs[0].0, "espeak");
+        assert!(specs[0].1.as_ref().unwrap_err().contains("not a valid engine"), "{:?}", specs[0].1);
+        assert_eq!(specs[1].1.as_ref().unwrap().command, vec!["say".to_string()]);
+        assert_eq!(specs[2].0, "engine 3");
+        assert!(specs[2].1.is_err());
+        assert!(engine_specs(&serde_json::json!({ "id": "x" }))[0].1.is_err());
+        assert!(engine_specs(&Value::Null).is_empty());
     }
 
     #[test]

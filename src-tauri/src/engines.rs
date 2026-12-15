@@ -21,7 +21,7 @@
 //!
 //! The webview plays what comes back, as before; nothing here plays audio.
 
-use crate::settings::{EngineSpec, Settings};
+use crate::settings::{engine_specs, EngineSpec, Settings};
 use crate::speech::{expand_tilde, find_piper, find_voices, is_program, voice_dirs};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -81,7 +81,9 @@ pub struct Config {
     piper: String,
     kokoro_python: String,
     kokoro_model: String,
-    custom: Vec<EngineSpec>,
+    /// The engines added in `settings.json`, each with the id to show it
+    /// under, or why its entry could not be read.
+    custom: Vec<(String, Result<EngineSpec, String>)>,
 }
 
 impl Config {
@@ -91,7 +93,7 @@ impl Config {
             piper: s.speech_piper.clone(),
             kokoro_python: s.speech_kokoro_python.clone(),
             kokoro_model: s.speech_kokoro_model.clone(),
-            custom: s.speech_engines.clone(),
+            custom: engine_specs(&s.speech_engines),
         }
     }
 }
@@ -242,7 +244,15 @@ fn custom(spec: &EngineSpec, cfg: &Config) -> Result<Engine, String> {
 fn all(cfg: &Config) -> Vec<(String, String, Result<Engine, String>)> {
     let mut out = vec![("piper".to_string(), "piper".to_string(), piper(cfg)), ("kokoro".to_string(), "Kokoro".to_string(), kokoro(cfg))];
     let mut seen: Vec<String> = RESERVED.iter().map(|s| s.to_string()).collect();
-    for spec in &cfg.custom {
+    for (label, spec) in &cfg.custom {
+        let spec = match spec {
+            Ok(spec) => spec,
+            Err(why) => {
+                seen.push(label.clone());
+                out.push((label.clone(), label.clone(), Err(why.clone())));
+                continue;
+            }
+        };
         let name = if spec.name.trim().is_empty() { spec.id.clone() } else { spec.name.trim().to_string() };
         let engine = if !valid_id(&spec.id) {
             Err(format!("id {:?} must be two or more letters, digits, - or _", spec.id))
@@ -656,6 +666,7 @@ mod tests {
     }
 
     fn cfg(dir: &Path, piper: &str, custom: Vec<EngineSpec>) -> Config {
+        let custom = custom.into_iter().map(|s| (s.id.clone(), Ok(s))).collect();
         Config { dir: dir.to_path_buf(), piper: piper.into(), kokoro_python: String::new(), kokoro_model: String::new(), custom }
     }
 
@@ -755,6 +766,19 @@ mod tests {
         assert_eq!(problems[6], ("ok-3", None));
         assert!(problems[7].1.unwrap().contains("already taken"));
         assert_eq!(info.engines[6].voices, vec![Voice { id: String::new(), name: "Default".into() }]);
+    }
+
+    #[test]
+    fn an_unreadable_entry_is_reported_and_the_rest_still_work() {
+        let d = scratch("unreadable");
+        let mut s = Settings::default();
+        s.speech_piper = "/no/piper".into();
+        s.speech_engines = json!([{ "id": "broken", "kind": "command", "command": "sh" }, { "id": "fine", "kind": "command", "command": ["sh"] }]);
+        let info = info(&Config::new(&s, &d), &Servers::default());
+        let broken = info.engines.iter().find(|e| e.id == "broken").unwrap();
+        assert!(broken.problem.as_deref().unwrap().contains("not a valid engine"), "{broken:?}");
+        let fine = info.engines.iter().find(|e| e.id == "fine").unwrap();
+        assert_eq!(fine.problem, None, "{fine:?}");
     }
 
     #[test]
