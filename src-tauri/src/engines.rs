@@ -579,7 +579,9 @@ struct Running {
 }
 
 /// The servers running, one per engine, started when first needed. A server
-/// answers one request at a time; the sentence asked for first goes first.
+/// answers one request at a time, and waiting requests go in no set order:
+/// the webview asks for the sentence it needs now on its own, then the next
+/// ones one by one (`ClipEngine` in `src/speech-engine.ts`).
 #[derive(Default)]
 pub struct Servers {
     running: Mutex<HashMap<String, Running>>,
