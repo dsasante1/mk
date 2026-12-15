@@ -846,6 +846,40 @@ done
         assert_ne!(s.running.lock().unwrap()["srv"].server.lock().unwrap().child.id(), pid, "restarted");
     }
 
+    /// The real helper, with stand-ins for kokoro_onnx and numpy beside it:
+    /// listing voices must not load the model; the first sentence does.
+    #[cfg(unix)]
+    #[test]
+    fn the_kokoro_helper_loads_its_model_only_to_speak() {
+        let Some(python) = find_program("python3") else { return };
+        let d = scratch("kokoro-lazy");
+        let marker = d.join("loaded");
+        std::fs::write(
+            d.join("kokoro_onnx.py"),
+            format!(
+                "class Kokoro:\n    def __init__(self, model, voices):\n        open({:?}, 'w').close()\n    def create(self, *a, **k):\n        raise RuntimeError('stand-in')\n",
+                marker.to_str().unwrap()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("numpy.py"),
+            "class _Z:\n    files = ['af_heart', 'bf_emma']\n    def __enter__(self): return self\n    def __exit__(self, *a): return False\ndef load(path): return _Z()\n",
+        )
+        .unwrap();
+        let command = [python.to_str().unwrap(), "-c", KOKORO_HELPER, "model.onnx", "voices.bin"];
+        let c = cfg(&d, "/no/piper", vec![spec("lazy", "server", &command, &[])]);
+        let s = Servers::default();
+        let i = info(&c, &s);
+        let e = i.engines.iter().find(|e| e.id == "lazy").unwrap();
+        assert_eq!(e.problem, None, "{e:?}");
+        assert_eq!(e.default_voice.as_deref(), Some("af_heart"));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!marker.exists(), "listing voices loaded the model");
+        assert!(say(&c, &s, "lazy", "af_heart", "Hello").unwrap_err().contains("stand-in"));
+        assert!(marker.exists(), "speaking did not load the model");
+    }
+
     /// Against a real Kokoro in the settings folder: `cargo test -- --ignored`.
     #[test]
     #[ignore]

@@ -11,9 +11,10 @@
 # engine in mk speaks (see `engines.rs`), so this file is also a worked example
 # for adding another engine.
 #
-# Listing voices only reads the voices file, so Settings opens quickly. The
-# model loads on a thread from the start, so it is usually ready by the time
-# the first sentence is wanted.
+# Listing voices only reads the voices file, so Settings opens quickly. mk
+# lists the voices of every engine it finds, so the helper starts even for
+# someone who reads with piper; the model (hundreds of megabytes once loaded)
+# is therefore only loaded when the first sentence is asked for.
 
 import json
 import os
@@ -35,6 +36,7 @@ DEFAULT = "af_heart"
 
 state = {}
 ready = threading.Event()
+loading = threading.Lock()
 
 
 def load():
@@ -47,7 +49,12 @@ def load():
     ready.set()
 
 
-threading.Thread(target=load, daemon=True).start()
+def start_loading():
+    # Requests are handled one at a time, but keep this safe to call twice.
+    with loading:
+        if "started" not in state:
+            state["started"] = True
+            threading.Thread(target=load, daemon=True).start()
 
 
 def voices():
@@ -64,6 +71,7 @@ def say(req):
         return {"error": "nothing to say"}
     if not output:
         return {"error": "no output file"}
+    start_loading()
     ready.wait()
     if "error" in state:
         return {"error": state["error"]}
