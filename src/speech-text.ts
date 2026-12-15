@@ -20,15 +20,46 @@ const segmenter: Intl.Segmenter | null =
 /** Candidate boundaries: after sentence punctuation (and closing quotes or brackets) and a space. */
 function candidates(text: string): number[] {
   if (segmenter) return [...segmenter.segment(text)].map((s) => s.index).filter((i) => i > 0);
+  return punctuationBoundaries(text);
+}
+
+const STOPS = ".!?…";
+const CLOSERS = "\"'”’)]";
+const isSpace = (c: string) => /\s/.test(c);
+
+/**
+ * Where Intl.Segmenter is missing: after a run of stops, any closing quotes
+ * or brackets, and a space. Scanned by hand: the regex this was
+ * (`/[.!?…]+["'”’)\]]*\s+/g`) took quadratic time on a long run of stops.
+ */
+export function punctuationBoundaries(text: string): number[] {
   const out: number[] = [];
-  for (const m of text.matchAll(/[.!?…]+["'”’)\]]*\s+/g)) out.push(m.index + m[0].length);
+  let i = 0;
+  while (i < text.length) {
+    if (!STOPS.includes(text[i])) { i++; continue; }
+    let j = i;
+    while (j < text.length && STOPS.includes(text[j])) j++;
+    while (j < text.length && CLOSERS.includes(text[j])) j++;
+    let k = j;
+    while (k < text.length && isSpace(text[k])) k++;
+    if (k > j) out.push(k);
+    i = k;
+  }
   return out;
 }
 
 /** The word just before the final stop of `piece`, without the stop: "Mr", "e.g", "P.S". */
 function lastWord(piece: string): string {
-  const m = /(\S+?)\.["'”’)]*\s*$/.exec(piece);
-  return m ? m[1].replace(/^[("'“‘[]+/, "") : "";
+  // By hand, as `/(\S+?)\.["'”’)]*\s*$/` was: that regex took quadratic
+  // time on a long run of non-spaces that did not end in a full stop.
+  let end = piece.length;
+  while (end > 0 && isSpace(piece[end - 1])) end--;
+  while (end > 0 && "\"'”’)".includes(piece[end - 1])) end--;
+  if (end === 0 || piece[end - 1] !== ".") return "";
+  const dot = end - 1;
+  let start = dot;
+  while (start > 0 && !isSpace(piece[start - 1])) start--;
+  return start === dot ? "" : piece.slice(start, dot).replace(/^[("'“‘[]+/, "");
 }
 
 function depth(text: string, open: string, close: string): number {

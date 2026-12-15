@@ -69,7 +69,35 @@ You can reach these actions by hovering an underline, pressing Ctrl+. on it, or 
 
 **Read aloud.** The speaker button in the top bar (or Ctrl+Shift+Space) reads the document to you, starting from the first sentence on screen. In the editor-only view it starts at the cursor. The sentence being read is highlighted in the preview, and its lines are marked in the editor; the preview scrolls to keep it in view. A bar at the bottom of the window has play and pause, previous and next sentence, stop, the speed, and a switch between reading to the end and stopping at the end of the current section. Alt+click a sentence in the preview to read from there. Alt+[ and Alt+] step back and on while reading, and Esc stops. You can keep typing while it reads: the highlight follows your edits. mk remembers where you stopped in each file and carries on from there the next time you press play. Code blocks are skipped unless you turn that off in Settings.
 
-The voice is [piper](https://github.com/rhasspy/piper) if it is installed, which sounds natural and runs entirely on your machine. mk finds piper and its voices on `PATH`, in the [Pied](https://pied.mikeasoft.com) app's folder, in `~/.local/share/piper`, `~/.local/share/piper-voices` and `/usr/share/piper-voices`, and in `voices/` in mk's settings folder. You can also give the program's path in Settings. Choose the voice in Settings, under Read aloud, where "Hear the voice" plays a sample. Medium-quality voices start speaking sooner than high-quality ones, so "Automatic" prefers them. Without piper, mk uses your system's voices through the webview. On macOS and Windows these sound good; on Linux WebKitGTK only has Flite's, which sound robotic.
+The voice comes from a speech engine on your machine; nothing is sent anywhere. mk knows two, and you can add more.
+
+- [piper](https://github.com/rhasspy/piper) is fast and natural. mk finds piper and its voices on `PATH`, in the [Pied](https://pied.mikeasoft.com) app's folder, in `~/.local/share/piper`, `~/.local/share/piper-voices` and `/usr/share/piper-voices`, and in `voices/` in mk's settings folder. You can also give the program's path in Settings. Medium-quality voices start speaking sooner than high-quality ones, so "Automatic" prefers them.
+- [Kokoro](https://github.com/thewh1teagle/kokoro-onnx) sounds more natural still, with 50-odd voices in nine languages. It runs as one helper process that keeps the model loaded, so after the first sentence each one takes well under a second on a laptop CPU. mk looks for it in `kokoro/` in its settings folder; to set it up there (Python 3.10–3.13):
+
+  ```sh
+  cd ~/.config/mk && mkdir -p kokoro && cd kokoro
+  uv venv --python 3.13 .venv && uv pip install --python .venv/bin/python kokoro-onnx
+  curl -LO https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx
+  curl -LO https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
+  ```
+
+  Or give the Python that has kokoro-onnx, and the model (with `voices-v1.0.bin` beside it), in Settings. `kokoro-v1.0.int8.onnx` is a smaller, faster model.
+
+Choose the voice in Settings, under Read aloud, where "Hear the voice" plays a sample and each engine shows how many voices it has or why it cannot be used. Without any engine, mk uses your system's voices through the webview. On macOS and Windows these sound good; on Linux WebKitGTK only has Flite's, which sound robotic.
+
+**More engines.** Any program that can write a WAV can be added under `speechEngines` in `settings.json`. A `command` engine is run once per sentence, like piper: the sentence goes in on stdin, and `{voice}`, `{text}` and `{output}` in its arguments are filled in. The WAV is the `{output}` file, or stdout if there is none. A `server` engine is started once and kept running; it reads one JSON request per line on stdin and answers each with one line on stdout, as described at the top of `src-tauri/src/engines.rs` (`kokoro_server.py` is a worked example). For example:
+
+```json
+"speechEngines": [
+  { "id": "espeak", "name": "eSpeak NG", "kind": "command",
+    "command": ["espeak-ng", "-v", "{voice}", "-w", "{output}", "--stdin"],
+    "voices": ["en-gb", "en-us"] },
+  { "id": "mytts", "name": "My TTS", "kind": "server",
+    "command": ["~/tts/.venv/bin/python", "~/tts/server.py"] }
+]
+```
+
+Only the voices an engine lists reach its command line. A `server` with no `voices` is asked for its own. Prefer taking the sentence on stdin to `{text}`: the sentence comes from your document, so one that starts with `-` (say, "-5 degrees", or text in a file someone sent you) would reach the program as an option. If the program can only take the text as an argument, put `"--"` before `"{text}"`, if the program accepts it, so nothing after it is read as an option. Nothing goes through a shell, so a sentence cannot run commands. If an entry has a mistake, Settings lists it with what is wrong, and the other engines still work; the entry is kept as you wrote it.
 
 **Speech rules.** Text written to be read is not always text that sounds right. mk already drops URLs and reads "e.g.", arrows and currency properly. For anything particular to your documents, put a `.mk-speech.json` beside them, or in any folder above them; mk uses the nearest one. For example:
 
@@ -143,6 +171,7 @@ Settings live in `~/.config/mk/` (or `$XDG_CONFIG_HOME/mk/`) on Linux and macOS,
 - `ignored.json` holds the issues you ignored, by file.
 - `speech-places.json` holds where you stopped reading aloud in each file, for the last 200 files.
 - `voices/` is one place mk looks for piper voices (a `.onnx` model with its `.onnx.json` beside it).
+- `kokoro/` is where mk looks for Kokoro: `.venv/` with kokoro-onnx, the model and `voices-v1.0.bin`.
 
 ## Building
 
@@ -173,7 +202,8 @@ cargo test --manifest-path src-tauri/Cargo.toml    # Harper bridge, settings, CL
 | --- | --- |
 | `src-tauri/src/grammar.rs` | Harper on its own thread. It keeps one `LintGroup` for the app's lifetime, so Harper's per-sentence cache works, and it answers only the newest request. It also converts Harper's `char` offsets to the UTF-16 offsets JavaScript uses. |
 | `src-tauri/src/settings.rs` | Tolerant settings, the dictionary, ignored issues, and atomic writes. |
-| `src-tauri/src/speech.rs` | Read aloud: finding piper and its voices, synthesising one sentence to WAV, finding the rules file, and remembering places. |
+| `src-tauri/src/speech.rs` | Read aloud: finding piper and its voices, finding the rules file, and remembering places. |
+| `src-tauri/src/engines.rs`, `src-tauri/src/kokoro_server.py` | Speech engines: piper, Kokoro and those in settings, run per sentence or kept running, each turning one sentence into a WAV. |
 | `src-tauri/src/main.rs` | File I/O, the command line, and the Tauri commands. |
 | `src/grammar.ts` | When to lint and how to show the results. Edits made while a lint is running are mapped onto its results, so underlines never land on the wrong words. |
 | `src/editor.ts` | CodeMirror setup and the formatting commands. |
@@ -182,11 +212,11 @@ cargo test --manifest-path src-tauri/Cargo.toml    # Harper bridge, settings, CL
 | `src/section-nav.ts` | The section rail: which heading you are under, and jumping between them. |
 | `src/reader.ts` | Read aloud: the sentences of the rendered page and their highlights, where to start, the player bar. |
 | `src/speech-text.ts`, `src/speech-rules.ts` | Splitting text into sentences, and the speech rules file with the built-in clean-up. |
-| `src/speech-engine.ts` | The two voices: piper, played through an `<audio>` element one sentence ahead, and the webview's own speech. |
+| `src/speech-engine.ts` | The two kinds of voice: an engine's clips, played through an `<audio>` element one sentence ahead, and the webview's own speech; choosing "Automatic". |
 | `src/main.ts` | The app shell. |
 
 ## Credits and licence
 
 mk is released under the [MIT licence](LICENSE).
 
-Grammar checking is [Harper](https://github.com/automattic/harper) by Automattic, licensed under Apache-2.0. Read aloud uses [piper](https://github.com/rhasspy/piper) when it is installed; it is not bundled with mk. mk also builds on [Tauri](https://tauri.app), [CodeMirror](https://codemirror.net), [markdown-it](https://github.com/markdown-it/markdown-it), [DOMPurify](https://github.com/cure53/DOMPurify) and [highlight.js](https://highlightjs.org), each under its own permissive licence.
+Grammar checking is [Harper](https://github.com/automattic/harper) by Automattic, licensed under Apache-2.0. Read aloud uses [piper](https://github.com/rhasspy/piper) or [Kokoro](https://github.com/thewh1teagle/kokoro-onnx) when one is installed; neither is bundled with mk. mk also builds on [Tauri](https://tauri.app), [CodeMirror](https://codemirror.net), [markdown-it](https://github.com/markdown-it/markdown-it), [DOMPurify](https://github.com/cure53/DOMPurify) and [highlight.js](https://highlightjs.org), each under its own permissive licence.

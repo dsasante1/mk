@@ -1,21 +1,20 @@
-//! Read aloud: finding piper and its voices, turning one sentence into a WAV,
-//! the rules file beside a document, and where each document was left.
+//! Read aloud: finding piper and its voices, the rules file beside a
+//! document, and where each document was left. Turning a sentence into a WAV
+//! is `engines.rs`, for piper and every other engine.
 //!
-//! The audio is made here and played by the webview. An `<audio>` element
-//! pauses mid-word, changes speed without a resynthesis and works the same on
-//! every platform, so there is no audio library on this side and nothing for
-//! the build to link against. The webview's own speech is the fallback when
-//! piper is not installed; that choice is made in `src/speech-engine.ts`.
+//! The audio is made on this side and played by the webview. An `<audio>`
+//! element pauses mid-word, changes speed without a resynthesis and works the
+//! same on every platform, so there is no audio library here and nothing for
+//! the build to link against. The webview's own speech is the fallback when no
+//! engine is installed; that choice is made in `src/reader.ts`.
 //!
 //! piper is not bundled. It is a separate program with voice models of tens of
 //! megabytes each, and most people who want it have it already (on Linux the
 //! Pied app installs it); mk looks where it usually lives.
 
+use crate::engines::Voice;
 use serde::{Deserialize, Serialize};
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The rules file mk looks for beside a document and in each folder above it.
 pub const RULES_FILE: &str = ".mk-speech.json";
@@ -23,22 +22,6 @@ pub const RULES_FILE: &str = ".mk-speech.json";
 const MAX_RULES_BYTES: u64 = 256 * 1024;
 /// How many documents' places to remember.
 pub const PLACES_MAX: usize = 200;
-/// One sentence is short; this only has to catch a piper that hangs.
-const SAY_TIMEOUT_SECS: u64 = 120;
-
-#[derive(Serialize, Clone, Debug, PartialEq)]
-pub struct Voice {
-    /// The model's file name without `.onnx`, e.g. `en_US-ryan-high`.
-    pub name: String,
-    pub path: String,
-}
-
-#[derive(Serialize, Debug)]
-pub struct Info {
-    /// The piper program in use, if one was found.
-    pub piper: Option<String>,
-    pub voices: Vec<Voice>,
-}
 
 #[derive(Serialize)]
 pub struct RulesFile {
@@ -63,14 +46,14 @@ fn home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn expand_tilde(p: &str) -> PathBuf {
+pub fn expand_tilde(p: &str) -> PathBuf {
     match (p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\")), home()) {
         (Some(rest), Some(h)) => h.join(rest),
         _ => PathBuf::from(p),
     }
 }
 
-fn is_program(p: &Path) -> bool {
+pub fn is_program(p: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(p) else { return false };
     if !meta.is_file() {
         return false;
@@ -175,81 +158,11 @@ pub fn find_voices(dirs: &[PathBuf]) -> Vec<Voice> {
         .filter(|p| seen.insert(std::fs::canonicalize(p).unwrap_or_else(|_| p.clone())))
         .map(|p| Voice {
             name: p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
-            path: p.to_string_lossy().to_string(),
+            id: p.to_string_lossy().to_string(),
         })
         .collect();
-    voices.sort_by(|a, b| a.name.cmp(&b.name).then(a.path.cmp(&b.path)));
+    voices.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
     voices
-}
-
-pub fn info(piper_setting: &str, config_dir: &Path) -> Info {
-    let piper = find_piper(piper_setting);
-    let voices = find_voices(&voice_dirs(config_dir, piper.as_deref()));
-    Info { piper: piper.map(|p| p.to_string_lossy().to_string()), voices }
-}
-
-static CLIP: AtomicU64 = AtomicU64::new(0);
-
-/// One utterance as WAV bytes. The text goes in on stdin as a single line:
-/// piper treats each line as its own utterance, and a sentence that wrapped in
-/// the source should still be read as one.
-pub fn synthesize(piper: &Path, model: &Path, text: &str) -> Result<Vec<u8>, String> {
-    if model.extension().is_none_or(|x| x != "onnx") || !model.is_file() {
-        return Err(format!("{} is not a piper voice", model.display()));
-    }
-    let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.is_empty() {
-        return Err("nothing to say".into());
-    }
-    let out = std::env::temp_dir().join(format!(
-        "mk-speech-{}-{}.wav",
-        std::process::id(),
-        CLIP.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut cmd = Command::new(piper);
-    cmd.arg("--model").arg(model).arg("--output_file").arg(&out);
-    cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flashing up per sentence
-    }
-    let result = (|| {
-        let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", piper.display()))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(line.as_bytes()).and_then(|_| stdin.write_all(b"\n")).map_err(|e| e.to_string())?;
-        }
-        // Read stderr on its own thread so a chatty piper cannot fill the pipe
-        // and stall while we wait.
-        let mut stderr = child.stderr.take();
-        let reader = std::thread::spawn(move || {
-            let mut s = String::new();
-            if let Some(e) = stderr.as_mut() {
-                let _ = std::io::Read::read_to_string(e, &mut s);
-            }
-            s
-        });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(SAY_TIMEOUT_SECS);
-        let status = loop {
-            if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
-                break s;
-            }
-            if std::time::Instant::now() > deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("piper took too long".to_string());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(15));
-        };
-        let err = reader.join().unwrap_or_default();
-        if !status.success() {
-            let tail: String = err.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" ");
-            return Err(format!("piper failed: {tail}"));
-        }
-        std::fs::read(&out).map_err(|e| format!("piper wrote no audio: {e}"))
-    })();
-    let _ = std::fs::remove_file(&out);
-    result
 }
 
 /// The nearest rules file: beside the document, else in the closest folder
@@ -336,30 +249,6 @@ mod tests {
         assert_eq!(find_piper(p.to_str().unwrap()), None);
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(find_piper(p.to_str().unwrap()), Some(p));
-    }
-
-    #[test]
-    fn only_a_voice_model_is_accepted() {
-        let d = scratch("model");
-        let not_voice = d.join("notes.md");
-        std::fs::write(&not_voice, b"x").unwrap();
-        let err = synthesize(Path::new("/bin/true"), &not_voice, "hello").unwrap_err();
-        assert!(err.contains("not a piper voice"), "{err}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn synthesize_sends_one_line_and_returns_the_file() {
-        use std::os::unix::fs::PermissionsExt;
-        // A stand-in piper: writes what it read on stdin to --output_file.
-        let d = scratch("fake-piper");
-        let piper = d.join("piper");
-        std::fs::write(&piper, "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --output_file ] && out=$2; shift; done\ncat > \"$out\"\n").unwrap();
-        std::fs::set_permissions(&piper, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let model = d.join("v.onnx");
-        std::fs::write(&model, b"x").unwrap();
-        let bytes = synthesize(&piper, &model, "Two\nlines  of text").unwrap();
-        assert_eq!(String::from_utf8(bytes).unwrap(), "Two lines of text\n");
     }
 
     #[test]

@@ -31,7 +31,7 @@ import { SectionNav } from "./section-nav";
 import { SettingsDialog } from "./settings-ui";
 import { icons } from "./icons";
 import {
-  baseName, countWords, detectEol, dirName, isExternal, isMarkdownPath, readingMinutes,
+  baseName, countWords, detectEol, dirName, hasExtension, isExternal, isMarkdownPath, readingMinutes,
   resolvePath, tildify, toggleTask, withEol, type Eol,
 } from "./text";
 
@@ -115,7 +115,8 @@ function saveSettingsSoon() {
   saveTimer = window.setTimeout(saveSettings, 400);
 }
 
-const speechKey = (s: Settings | undefined) => s ? `${s.speechVoice}|${s.speechRate}|${s.speechPiper}` : "";
+const speechKey = (s: Settings | undefined) =>
+  s ? JSON.stringify([s.speechVoice, s.speechRate, s.speechPiper, s.speechKokoroPython, s.speechKokoroModel, s.speechEngines]) : "";
 
 function applySettings(next: Settings) {
   const grammarWas = settings?.grammar;
@@ -920,7 +921,7 @@ async function saveAs(): Promise<boolean> {
     defaultPath: t.path ?? (home ? `${home}/Untitled.md` : "Untitled.md"),
   });
   if (!picked) return false;
-  const path = /\.[^/\\]+$/.test(baseName(picked)) ? picked : `${picked}.md`;
+  const path = hasExtension(baseName(picked)) ? picked : `${picked}.md`;
   const was = t.path;
   const ok = await writeTo(t, path);
   if (ok && path !== was) rememberRecent(path);
@@ -1189,6 +1190,7 @@ async function boot() {
     editor: () => editor.view,
     editorShown: () => settings.view !== "preview",
     toast,
+    saved: () => savingSettings,
     changed() {
       const b = $("btn-read");
       b.classList.toggle("on", reader.active);
@@ -1209,6 +1211,7 @@ async function boot() {
       choices: () => voiceChoices(reader),
       info: () => reader.speechInfo(),
       sample: () => void reader.sample(),
+      forget: () => reader.forgetInfo(),
     },
   });
 

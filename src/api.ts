@@ -46,13 +46,23 @@ export interface Settings {
   dialect: string;
   autoSave: boolean;
   rules: Record<string, boolean>;
-  /** A piper voice's path, `system:<name>` for a webview voice, or "" for automatic. */
+  /**
+   * The voice as `<engine>:<voice>`: `piper:<model path>`, `kokoro:af_heart`,
+   * `system:<name>` for a webview voice, or "" for automatic. A bare model
+   * path, as older builds saved, is a piper voice.
+   */
   speechVoice: string;
   /** Read-aloud speed as a playback rate; 1 is the voice's own pace. */
   speechRate: number;
   speechSkipCode: boolean;
   /** The piper program; "" means look in the usual places. */
   speechPiper: string;
+  /** The Python with kokoro-onnx; "" means `kokoro/.venv` in the settings folder. */
+  speechKokoroPython: string;
+  /** The Kokoro model, voices file beside it; "" means look in `kokoro/` in the settings folder. */
+  speechKokoroModel: string;
+  /** More engines, added by hand in settings.json (see `EngineSpec` in settings.rs). */
+  speechEngines: EngineSpec[];
   /** How the editor and preview sides are split into panes (panes.ts); checked on load. */
   panes?: { editor?: unknown; preview?: unknown };
   // Keys a newer build wrote ride along untouched.
@@ -70,15 +80,34 @@ export interface Launch {
   view: View | null;
 }
 
+export interface EngineSpec {
+  id: string;
+  name?: string;
+  kind: "command" | "server";
+  command: string[];
+  voices?: string[];
+}
+
 export interface Voice {
-  /** The model's file name without `.onnx`, e.g. `en_US-ryan-high`. */
+  /** What the engine is given: a model path for piper, a name for others. */
+  id: string;
+  /** e.g. `en_US-ryan-high` or `af_heart`. */
   name: string;
-  path: string;
+}
+
+export interface SpeechEngine {
+  id: string;
+  name: string;
+  /** The program in use, if one was found. */
+  program: string | null;
+  /** Why it cannot be used, if it cannot. */
+  problem: string | null;
+  voices: Voice[];
+  defaultVoice: string | null;
 }
 
 export interface SpeechInfo {
-  piper: string | null;
-  voices: Voice[];
+  engines: SpeechEngine[];
 }
 
 export interface RulesFile {
@@ -120,7 +149,7 @@ export const api = {
   about: () => invoke<About>("about"),
   speechInfo: () => invoke<SpeechInfo>("speech_info"),
   /** One sentence as WAV bytes. */
-  speechSay: (text: string, voice: string) => invoke<ArrayBuffer>("speech_say", { text, voice }),
+  speechSay: (text: string, engine: string, voice: string) => invoke<ArrayBuffer>("speech_say", { text, engine, voice }),
   speechRules: (path: string) => invoke<RulesFile | null>("speech_rules", { path }),
   placeGet: (path: string) => invoke<Place | null>("speech_place_get", { path }),
   placeSet: (place: Place) => invoke<void>("speech_place_set", { place }),
