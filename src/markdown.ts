@@ -114,6 +114,11 @@ function frontMatter(src: string): { meta: string | null; body: string; offset: 
 }
 
 export function createRenderer(): MarkdownIt {
+  // Raw HTML is passed through on purpose: Markdown allows it, and documents
+  // use it (<details>, <kbd>, tables with spans). It is never trusted: every
+  // caller of render() puts the result through DOMPurify before it reaches the
+  // page (preview.ts, reader.ts), and the CSP in tauri.conf.json allows no
+  // inline script. A new caller must do the same.
   const md = markdownit({ html: true, linkify: true, typographer: false, highlight });
   md.use(sourceLines).use(headingIds).use(taskLists);
   return md;

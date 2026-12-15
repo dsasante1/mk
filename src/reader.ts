@@ -21,7 +21,7 @@ import { render } from "./markdown";
 import { autoChoice, ClipEngine, parseVoice, SystemEngine, systemVoices, usable, voiceLabel, voiceSetting, type Engine } from "./speech-engine";
 import { noRules, parseRules, speakable, type Rules } from "./speech-rules";
 import { relocate, sentences } from "./speech-text";
-import { baseName } from "./text";
+import { baseName, trimEndOf } from "./text";
 
 export interface Sentence {
   /** As shown on the page. */
@@ -61,7 +61,7 @@ function rangeOf(nodes: Text[], from: number, to: number): Range {
   return r;
 }
 
-const sectionName = (text: string) => text.trim().replace(/[.:]+$/, "").toLowerCase();
+const sectionName = (text: string) => trimEndOf(text.trim(), ".:").toLowerCase();
 
 /** Every sentence under `root`, in reading order, with the rules applied. */
 export function collect(root: HTMLElement, rules: Rules, skipCode: boolean): Sentence[] {
@@ -587,7 +587,7 @@ export class Reader {
     scope.textContent = this.scope === "end" ? "To the end" : "This section";
     scope.dataset.tip = this.scope === "end" ? "Reading on to the end; click to stop at the end of this section" : "Stopping at the end of this section; click to read on to the end";
     let section = "";
-    for (let k = Math.min(i, this.spoken.length - 1); k >= 0; k--) if (this.spoken[k].heading) { section = this.spoken[k].text.replace(/[.:]+$/, ""); break; }
+    for (let k = Math.min(i, this.spoken.length - 1); k >= 0; k--) if (this.spoken[k].heading) { section = trimEndOf(this.spoken[k].text, ".:"); break; }
     const where = `${i + 1} / ${this.spoken.length}`;
     status.textContent = this.waiting && playing ? "Preparing the voice…" : this.state === "paused" ? `Paused · ${where}` : section ? `${section} · ${where}` : where;
     status.title = this.engine ? `Voice: ${this.engine.label}` : "";
