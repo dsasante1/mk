@@ -64,6 +64,7 @@ describe("ClipEngine", () => {
     await flush();
     expect(asked()).toEqual(["b", "e"]);
     await finish("b");
-    expect(asked()).toEqual(["e"], "the stale prefetch does not carry on to c");
+    // The stale prefetch does not carry on to c.
+    expect(asked()).toEqual(["e"]);
   });
 });
