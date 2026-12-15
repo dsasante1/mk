@@ -21,7 +21,7 @@
 //!
 //! The webview plays what comes back, as before; nothing here plays audio.
 
-use crate::settings::{EngineSpec, Settings};
+use crate::settings::{engine_specs, EngineSpec, Settings};
 use crate::speech::{expand_tilde, find_piper, find_voices, is_program, voice_dirs};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -81,7 +81,9 @@ pub struct Config {
     piper: String,
     kokoro_python: String,
     kokoro_model: String,
-    custom: Vec<EngineSpec>,
+    /// The engines added in `settings.json`, each with the id to show it
+    /// under, or why its entry could not be read.
+    custom: Vec<(String, Result<EngineSpec, String>)>,
 }
 
 impl Config {
@@ -91,7 +93,7 @@ impl Config {
             piper: s.speech_piper.clone(),
             kokoro_python: s.speech_kokoro_python.clone(),
             kokoro_model: s.speech_kokoro_model.clone(),
-            custom: s.speech_engines.clone(),
+            custom: engine_specs(&s.speech_engines),
         }
     }
 }
@@ -242,7 +244,15 @@ fn custom(spec: &EngineSpec, cfg: &Config) -> Result<Engine, String> {
 fn all(cfg: &Config) -> Vec<(String, String, Result<Engine, String>)> {
     let mut out = vec![("piper".to_string(), "piper".to_string(), piper(cfg)), ("kokoro".to_string(), "Kokoro".to_string(), kokoro(cfg))];
     let mut seen: Vec<String> = RESERVED.iter().map(|s| s.to_string()).collect();
-    for spec in &cfg.custom {
+    for (label, spec) in &cfg.custom {
+        let spec = match spec {
+            Ok(spec) => spec,
+            Err(why) => {
+                seen.push(label.clone());
+                out.push((label.clone(), label.clone(), Err(why.clone())));
+                continue;
+            }
+        };
         let name = if spec.name.trim().is_empty() { spec.id.clone() } else { spec.name.trim().to_string() };
         let engine = if !valid_id(&spec.id) {
             Err(format!("id {:?} must be two or more letters, digits, - or _", spec.id))
@@ -569,7 +579,9 @@ struct Running {
 }
 
 /// The servers running, one per engine, started when first needed. A server
-/// answers one request at a time; the sentence asked for first goes first.
+/// answers one request at a time, and waiting requests go in no set order:
+/// the webview asks for the sentence it needs now on its own, then the next
+/// ones one by one (`ClipEngine` in `src/speech-engine.ts`).
 #[derive(Default)]
 pub struct Servers {
     running: Mutex<HashMap<String, Running>>,
@@ -656,6 +668,7 @@ mod tests {
     }
 
     fn cfg(dir: &Path, piper: &str, custom: Vec<EngineSpec>) -> Config {
+        let custom = custom.into_iter().map(|s| (s.id.clone(), Ok(s))).collect();
         Config { dir: dir.to_path_buf(), piper: piper.into(), kokoro_python: String::new(), kokoro_model: String::new(), custom }
     }
 
@@ -681,7 +694,10 @@ mod tests {
         let d = scratch("model");
         let not_voice = d.join("notes.md");
         std::fs::write(&not_voice, b"x").unwrap();
-        let c = cfg(&d, "/bin/true", vec![]);
+        // Any program will do as piper: the voice is refused before it runs.
+        // The test binary itself exists on every platform; /bin/true does not.
+        let stand_in = std::env::current_exe().unwrap();
+        let c = cfg(&d, stand_in.to_str().unwrap(), vec![]);
         let err = say(&c, &Servers::default(), "piper", not_voice.to_str().unwrap(), "hello").unwrap_err();
         assert!(err.contains("not a piper voice"), "{err}");
     }
@@ -758,6 +774,19 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_entry_is_reported_and_the_rest_still_work() {
+        let d = scratch("unreadable");
+        let mut s = Settings::default();
+        s.speech_piper = "/no/piper".into();
+        s.speech_engines = json!([{ "id": "broken", "kind": "command", "command": "sh" }, { "id": "fine", "kind": "command", "command": ["sh"] }]);
+        let info = info(&Config::new(&s, &d), &Servers::default());
+        let broken = info.engines.iter().find(|e| e.id == "broken").unwrap();
+        assert!(broken.problem.as_deref().unwrap().contains("not a valid engine"), "{broken:?}");
+        let fine = info.engines.iter().find(|e| e.id == "fine").unwrap();
+        assert_eq!(fine.problem, None, "{fine:?}");
+    }
+
+    #[test]
     fn kokoro_is_found_in_the_settings_folder() {
         let d = scratch("kokoro");
         let c = cfg(&d, "", vec![]);
@@ -820,6 +849,40 @@ done
         assert_eq!(say(&c, &s, "srv", "a", "die").unwrap_err(), "srv stopped: dying");
         assert_eq!(say(&c, &s, "srv", "a", "Back").unwrap(), b"Back");
         assert_ne!(s.running.lock().unwrap()["srv"].server.lock().unwrap().child.id(), pid, "restarted");
+    }
+
+    /// The real helper, with stand-ins for kokoro_onnx and numpy beside it:
+    /// listing voices must not load the model; the first sentence does.
+    #[cfg(unix)]
+    #[test]
+    fn the_kokoro_helper_loads_its_model_only_to_speak() {
+        let Some(python) = find_program("python3") else { return };
+        let d = scratch("kokoro-lazy");
+        let marker = d.join("loaded");
+        std::fs::write(
+            d.join("kokoro_onnx.py"),
+            format!(
+                "class Kokoro:\n    def __init__(self, model, voices):\n        open({:?}, 'w').close()\n    def create(self, *a, **k):\n        raise RuntimeError('stand-in')\n",
+                marker.to_str().unwrap()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("numpy.py"),
+            "class _Z:\n    files = ['af_heart', 'bf_emma']\n    def __enter__(self): return self\n    def __exit__(self, *a): return False\ndef load(path): return _Z()\n",
+        )
+        .unwrap();
+        let command = [python.to_str().unwrap(), "-c", KOKORO_HELPER, "model.onnx", "voices.bin"];
+        let c = cfg(&d, "/no/piper", vec![spec("lazy", "server", &command, &[])]);
+        let s = Servers::default();
+        let i = info(&c, &s);
+        let e = i.engines.iter().find(|e| e.id == "lazy").unwrap();
+        assert_eq!(e.problem, None, "{e:?}");
+        assert_eq!(e.default_voice.as_deref(), Some("af_heart"));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!marker.exists(), "listing voices loaded the model");
+        assert!(say(&c, &s, "lazy", "af_heart", "Hello").unwrap_err().contains("stand-in"));
+        assert!(marker.exists(), "speaking did not load the model");
     }
 
     /// Against a real Kokoro in the settings folder: `cargo test -- --ignored`.

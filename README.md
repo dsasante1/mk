@@ -97,7 +97,7 @@ Choose the voice in Settings, under Read aloud, where "Hear the voice" plays a s
 ]
 ```
 
-Only the voices an engine lists reach its command line. A `server` with no `voices` is asked for its own.
+Only the voices an engine lists reach its command line. A `server` with no `voices` is asked for its own. Prefer taking the sentence on stdin to `{text}`: the sentence comes from your document, so one that starts with `-` (say, "-5 degrees", or text in a file someone sent you) would reach the program as an option. If the program can only take the text as an argument, put `"--"` before `"{text}"`, if the program accepts it, so nothing after it is read as an option. Nothing goes through a shell, so a sentence cannot run commands. If an entry has a mistake, Settings lists it with what is wrong, and the other engines still work; the entry is kept as you wrote it.
 
 **Speech rules.** Text written to be read is not always text that sounds right. mk already drops URLs and reads "e.g.", arrows and currency properly. For anything particular to your documents, put a `.mk-speech.json` beside them, or in any folder above them; mk uses the nearest one. For example:
 
