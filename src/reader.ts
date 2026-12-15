@@ -313,7 +313,10 @@ export class Reader {
     if (!(await this.ensureEngine())) return;
     this.sampling = true;
     this.engine!.setRate(this.hooks.settings().speechRate || 1);
-    const who = this.engine!.label.replace(/\s*\(.*\)$/, "").replace(/[-_]/g, " ");
+    // "Emma (British English, female)" is said as "Emma".
+    const label = this.engine!.label;
+    const paren = label.endsWith(")") ? label.indexOf("(") : -1;
+    const who = (paren > 0 ? label.slice(0, paren).trimEnd() : label).replace(/[-_]/g, " ");
     this.engine!.speak([`This is how mk will read your documents, with ${who}.`], 0);
   }
 

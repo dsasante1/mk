@@ -77,6 +77,11 @@ pub struct Settings {
 /// - `server`: a program started once and kept running, which reads and
 ///   writes JSON one line at a time (see `engines.rs` and `kokoro_server.py`).
 ///
+/// Prefer the sentence on stdin to `{text}`: it comes from the document, so a
+/// sentence starting with `-` would reach the program as an option. Where the
+/// program only takes the text as an argument, put `--` before `{text}`. No
+/// shell is involved, so a sentence cannot run commands.
+///
 /// `voices` lists the voices to offer. A `server` with none is asked for its
 /// own; a `command` with none has one voice, the program's default.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
