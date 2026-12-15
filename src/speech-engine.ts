@@ -68,22 +68,36 @@ export class ClipEngine implements Engine {
 
   private async run(gen: number, from: number) {
     for (let i = from; i < this.texts.length; i++) {
-      // The sentence needed now is asked for first, then the ones after it.
-      const now = this.clip(this.texts[i]);
-      for (let k = 1; k <= AHEAD; k++) if (i + k < this.texts.length) void this.clip(this.texts[i + k]).catch(() => {});
+      // The sentence needed now is asked for on its own. A server engine
+      // such as Kokoro makes one sentence at a time and in no set order, so
+      // asking for the next ones as well could leave this one waiting.
       let url: string;
       try {
-        url = await now;
+        url = await this.clip(this.texts[i]);
       } catch (e) {
         if (gen === this.gen) { this.ev.error(String(e)); this.stop(); }
         return;
       }
       if (gen !== this.gen) return;
+      void this.prefetch(gen, i + 1);
       this.ev.start(i);
       await this.play(url);
       if (gen !== this.gen) return;
     }
     if (gen === this.gen) this.ev.done();
+  }
+
+  /**
+   * The next sentences, made while the current one plays, one at a time: a
+   * request already sent cannot be taken back, so after a jump elsewhere the
+   * new sentence waits behind at most one that is no longer wanted.
+   */
+  private async prefetch(gen: number, from: number) {
+    const end = Math.min(from + AHEAD, this.texts.length);
+    for (let k = from; k < end; k++) {
+      if (gen !== this.gen) return;
+      await this.clip(this.texts[k]).catch(() => {});
+    }
   }
 
   /** The clip for `text`, made once and kept for a while. */
