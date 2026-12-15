@@ -694,7 +694,10 @@ mod tests {
         let d = scratch("model");
         let not_voice = d.join("notes.md");
         std::fs::write(&not_voice, b"x").unwrap();
-        let c = cfg(&d, "/bin/true", vec![]);
+        // Any program will do as piper: the voice is refused before it runs.
+        // The test binary itself exists on every platform; /bin/true does not.
+        let stand_in = std::env::current_exe().unwrap();
+        let c = cfg(&d, stand_in.to_str().unwrap(), vec![]);
         let err = say(&c, &Servers::default(), "piper", not_voice.to_str().unwrap(), "hello").unwrap_err();
         assert!(err.contains("not a piper voice"), "{err}");
     }
