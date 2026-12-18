@@ -14,10 +14,11 @@ import { closeSearchPanel, openSearchPanel, searchPanelOpen, SearchQuery, setSea
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { homeDir } from "@tauri-apps/api/path";
-import { open as openDialog, save as saveDialog, message } from "@tauri-apps/plugin-dialog";
+import { ask, open as openDialog, save as saveDialog, message } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { api, type Issue, type Settings, type View } from "./api";
+import { Assist } from "./assist";
 import { AutoSave, blocked } from "./autosave";
 import { Editor } from "./editor";
 import { FindBar, findHighlight } from "./find";
@@ -115,6 +116,9 @@ function saveSettingsSoon() {
   saveTimer = window.setTimeout(saveSettings, 400);
 }
 
+const claudeKey = (s: Settings | undefined) =>
+  s ? JSON.stringify([s.claudeProgram, s.claudeConfigDir, s.claudeModel]) : "";
+
 const speechKey = (s: Settings | undefined) =>
   s ? JSON.stringify([s.speechVoice, s.speechRate, s.speechPiper, s.speechKokoroPython, s.speechKokoroModel, s.speechEngines]) : "";
 
@@ -122,6 +126,7 @@ function applySettings(next: Settings) {
   const grammarWas = settings?.grammar;
   const autoSaveWas = settings?.autoSave;
   const speechWas = speechKey(settings);
+  const claudeWas = claudeKey(settings);
   settings = next;
   applyTheme();
   editor?.apply(settings);
@@ -133,6 +138,9 @@ function applySettings(next: Settings) {
   // Switched on with edits outstanding: those are saved too, not only the next.
   if (settings.autoSave && autoSaveWas === false) for (const t of tabs) autoSave.schedule(t);
   if (reader && speechWas && speechWas !== speechKey(settings)) void reader.settingsChanged();
+  if (assist && claudeWas !== claudeKey(settings)) assist.settingsChanged();
+  // Turned off: an open panel must not go on sending.
+  if (assist?.isOpen && !settings.assist) assist.close();
   updateStatus();
 }
 
@@ -141,6 +149,7 @@ function applySettings(next: Settings) {
 let editor: Editor;
 let grammar: Grammar;
 let reader: Reader;
+let assist: Assist;
 let previewTimer: number | undefined;
 
 const previewHooks: PreviewHooks = {
@@ -329,6 +338,7 @@ function onUpdate(u: ViewUpdate) {
   if (u.docChanged) mirrors.fromPrimary(u.transactions);
   if (u.docChanged) {
     grammar.changed(u.changes);
+    assist?.changed(u.changes);
     window.clearTimeout(previewTimer);
     previewTimer = window.setTimeout(refresh, 120);
     updateTitle();
@@ -777,6 +787,7 @@ function stash() {
 function showDoc() {
   // Reading belongs to a document; another one in the window ends it.
   reader?.stop();
+  assist?.docSwitched();
   for (const p of previews()) p.setDir(doc.path ? dirName(doc.path) : null);
   // Extra preview panes start a new document at its top; pane 0 has its tab's place.
   for (const p of extraPreviews.values()) p.pane.scrollTop = 0;
@@ -1086,6 +1097,10 @@ function onKey(e: KeyboardEvent) {
     // never how you quit, and never how you lose work.
     if (settingsDialog.open) return;
     if (findBar.isOpen) { findBar.close(); stop(); return; }
+    // CodeMirror's replace panel keeps first claim on Esc, as before, when the
+    // focus is in the editor pane (any pane) it belongs to.
+    const pane = (document.activeElement as HTMLElement | null)?.closest(".cm-editor");
+    if (assist.isOpen && !pane?.querySelector(".cm-search")) { assist.close(); stop(); return; }
     if (!$("banner").hidden) { hideBanner(); stop(); return; }
     if (reader.active) { reader.stop(); stop(); }
     return;
@@ -1096,6 +1111,7 @@ function onKey(e: KeyboardEvent) {
   if (e.altKey && !mod && reader.active && (e.code === "BracketLeft" || e.code === "BracketRight")) {
     stop(); void reader.step(e.code === "BracketLeft" ? -1 : 1); return;
   }
+  if (mod && !e.shiftKey && !e.altKey && k === "j") { stop(); void assist.open(); return; }
   if (mod && !e.shiftKey && k === "s") { stop(); void save(); return; }
   if (mod && e.shiftKey && k === "s") { stop(); void saveAs(); return; }
   if (mod && !e.shiftKey && k === "o") { stop(); void openWithDialog(); return; }
@@ -1198,6 +1214,33 @@ async function boot() {
     },
   });
 
+  assist = new Assist($("assist"), {
+    view: () => editor.view,
+    title: () => (doc.path ? baseName(doc.path) : "Untitled"),
+    preview: preview.el,
+    previewShown: () => settings.view !== "edit",
+    // The find bar selects its matches in the editor only while the editor is on screen.
+    drivesEditor: () => settings.view !== "preview" && $("find").contains(document.activeElement),
+    enabled: () => settings.assist,
+    async askToEnable() {
+      const yes = await ask(
+        "Ctrl+J asks Claude about the text you select. The selection, the document around it (up to about 24,000 characters), "
+        + "the file's name and the heading it is under are sent to Anthropic through Claude Code, signed in as your own account "
+        + "(or to the provider your environment sets Claude Code to use). Nothing in the document changes unless you accept a suggestion. "
+        + "You can turn this off in Settings.",
+        { title: "Ask Claude about your text?", kind: "info", okLabel: "Turn on", cancelLabel: "Not now" },
+      ).catch(() => false);
+      if (yes) { settings.assist = true; saveSettings(); }
+      return yes;
+    },
+    openLink(href) {
+      // An answer is not a document: only web links, never files beside it.
+      if (/^https?:/i.test(href)) void openUrl(href).catch((e) => toast(String(e)));
+    },
+    toast,
+    shown: (open) => $("btn-assist").classList.toggle("on", open),
+  });
+
   settingsDialog = new SettingsDialog($("settings") as HTMLDialogElement, {
     current: () => settings,
     onChange(s) {
@@ -1222,6 +1265,7 @@ async function boot() {
   $("btn-save").innerHTML = icons.save;
   $("btn-find").innerHTML = icons.search;
   $("btn-read").innerHTML = icons.speaker;
+  $("btn-assist").innerHTML = icons.sparkle;
   $("btn-settings").innerHTML = icons.settings;
   $("btn-problems-close").innerHTML = icons.close;
   $("btn-new").onclick = newDoc;
@@ -1235,6 +1279,10 @@ async function boot() {
     else { closeSearchPanel(editor.view); findBar.open(); }
   };
   $("btn-read").onclick = () => void reader.toggle();
+  // Clicking the button takes focus from the editor; the selection is kept, so
+  // it is what is asked about.
+  $("btn-assist").onmousedown = (e) => e.preventDefault();
+  $("btn-assist").onclick = () => (assist.isOpen ? assist.close() : void assist.open());
   // Alt+click a sentence in the preview to read from there. Caught on the way
   // down, so an Alt+click on a link reads it instead of following it.
   preview.el.addEventListener("click", (e) => {

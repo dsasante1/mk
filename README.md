@@ -2,7 +2,7 @@
 
 A standalone Markdown viewer and editor with [Harper](https://github.com/automattic/harper) built in.
 
-Harper runs inside the app as a library (`harper-core`), not as a language server beside it, so there is nothing else to install. It checks your prose as you type: spelling, grammar and style. Code blocks, inline code and front matter are skipped, and your text never leaves your machine.
+Harper runs inside the app as a library (`harper-core`), not as a language server beside it, so there is nothing else to install. It checks your prose as you type: spelling, grammar and style. Code blocks, inline code and front matter are skipped, and your text never leaves your machine unless you turn on [Ask Claude](#ask-claude) and use it.
 
 ```sh
 ./run.sh samples/tour.md        # build once (a few minutes), then open
@@ -126,9 +126,26 @@ Only the voices an engine lists reach its command line. A `server` with no `voic
 
 The file holds regular expressions and word lists, never code, so a folder someone else wrote can change how its text is read but nothing more. A rule with a mistake in it is reported when reading starts, and the others still apply.
 
+## Ask Claude
+
+Select a word, a sentence or a passage, in the editor or the preview, and press Ctrl+J (or the sparkle button in the top bar). A panel opens on the selection. With nothing selected it takes the word at the cursor, and with no cursor in the editor it asks about the whole document.
+
+- **Explain** and **Define** answer in the panel and change nothing. Type a question and press Enter (or **Ask**) to ask your own.
+- **Clearer**, **Shorter**, **Formal** and **Fix** rewrite the selection. Type an instruction and press Ctrl+Enter (or **Edit**) to give your own. The rewrite is shown first, and the document changes only when you press **Accept**. It goes in as one edit, so Ctrl+Z takes it back, and Harper checks it like anything you type. If you edit the selected text while the answer is on its way, the suggestion can no longer be applied, because it was about words that are gone.
+- Text selected in the preview can be asked about, explained and defined, but not rewritten: what the preview shows cannot always be traced back to one exact place in the Markdown. Select it in the editor (Ctrl+1 or Ctrl+2) to rewrite it.
+- A selection can be up to 24,000 characters.
+
+mk does this through Claude Code, the `claude` program, signed in as your own account; mk holds no key and never reads Claude Code's credentials. Claude Code's settings files are not read either, so an API key or provider set only in its `settings.json` is not used: sign in, or set it in the environment mk starts in. It runs `claude -p` with every tool turned off, no MCP servers, no settings files (so no hooks) and nothing saved as a session, in an empty folder of its own. Answers count against your Claude plan's usage like any other Claude Code use.
+
+The panel shows which account answers. If Claude Code is not signed in, **Sign in…** runs `claude auth login`: a browser opens, you approve, and you paste the code it shows into the panel. In Settings → Claude you can choose the model (the latest Fable, Opus, Sonnet or Haiku, a particular version, or any other model name Claude Code accepts; which ones you can use depends on your plan), give the path to `claude` if mk cannot find it (it looks on `PATH`, then in `~/.local/bin`, `~/.claude/local` and `~/.npm-global/bin`), and set an account folder. The account folder is Claude Code's `CLAUDE_CONFIG_DIR`: point it at another folder to use a second account, and sign in to that one from the panel.
+
+Ask Claude is off until you turn it on. The first Ctrl+J asks first.
+
 ## Privacy and untrusted files
 
 Grammar checking runs entirely on your machine. The one thing that goes over the network is a remote image: when a document contains `![](https://…)`, the preview fetches it, as a browser or GitHub would. That means opening a Markdown file someone else wrote can tell the server hosting its images that the file was opened, and from what IP address. Read untrusted documents in the editor-only view (Ctrl+1) if that matters to you.
+
+**Ask Claude** sends text to Anthropic (or to the provider your environment sets Claude Code to use, such as Bedrock, which the panel then names), and only when you use it: the selection, and the document around it (all of it, up to about 24,000 characters; past that, the part around the selection), along with the file's name and the heading the selection is under. Nothing is sent when you open a file, as you type, or when Ask Claude is off. What happens to that text on Anthropic's side is set by your Claude account's terms, as for any Claude Code use. A document someone else wrote can contain text aimed at the model. Claude Code runs with no tools, and answers are shown as text only (no images or other content that loads from the web), so such text can at most steer the answer, and a rewrite still waits for you to accept it.
 
 Everything else about an untrusted document is contained. Raw HTML in the preview is sanitised and scripts cannot run. The preview can load local images only from the document's own folder. Links open in your browser only if they are `http`, `https` or `mailto`, and a relative link opens only if it points to a Markdown file.
 
@@ -148,6 +165,7 @@ Everything else about an untrusted document is contained. Raw HTML in the previe
 | F8 / Shift+F8 | Next / previous issue |
 | Ctrl+B / Ctrl+I / Ctrl+` / Ctrl+Shift+X | Bold, italic, code, strikethrough (toggle) |
 | Ctrl+K | Link. The URL placeholder is selected, ready to type over |
+| Ctrl+J | Ask Claude about the selection (Enter asks, Ctrl+Enter rewrites, Esc closes) |
 | Ctrl+H | Cycle heading level |
 | Ctrl+F | Find in any view (Enter / Shift+Enter, or F3 / Shift+F3, to step through matches; Esc closes) |
 | Ctrl+Shift+F | Find and replace in the editor |
@@ -166,7 +184,7 @@ You can also drop files on the window to open them.
 
 Settings live in `~/.config/mk/` (or `$XDG_CONFIG_HOME/mk/`) on Linux and macOS, and in `%APPDATA%\mk\` on Windows:
 
-- `settings.json` holds the theme, view, font, wrapping, auto save, dialect (American, British, Canadian, Australian, Indian) and per-rule overrides. Rules you have not touched follow Harper's defaults, so rules added in a newer Harper arrive switched on. A malformed file never stops mk from starting. A field with the wrong type falls back to its default on its own, and keys mk does not recognise are kept when it saves.
+- `settings.json` holds the theme, view, font, wrapping, auto save, Ask Claude (`assist`, `claudeModel`, `claudeProgram`, `claudeConfigDir`), dialect (American, British, Canadian, Australian, Indian) and per-rule overrides. Rules you have not touched follow Harper's defaults, so rules added in a newer Harper arrive switched on. A malformed file never stops mk from starting. A field with the wrong type falls back to its default on its own, and keys mk does not recognise are kept when it saves.
 - `dictionary.txt` is your personal dictionary, one word per line. You can edit it by hand.
 - `ignored.json` holds the issues you ignored, by file.
 - `speech-places.json` holds where you stopped reading aloud in each file, for the last 200 files.
@@ -204,6 +222,7 @@ cargo test --manifest-path src-tauri/Cargo.toml    # Harper bridge, settings, CL
 | `src-tauri/src/settings.rs` | Tolerant settings, the dictionary, ignored issues, and atomic writes. |
 | `src-tauri/src/speech.rs` | Read aloud: finding piper and its voices, finding the rules file, and remembering places. |
 | `src-tauri/src/engines.rs`, `src-tauri/src/kokoro_server.py` | Speech engines: piper, Kokoro and those in settings, run per sentence or kept running, each turning one sentence into a WAV. |
+| `src-tauri/src/claude.rs` | Ask Claude: finding `claude`, running it with its tools off and streaming the answer back, the account's status, and signing in. |
 | `src-tauri/src/main.rs` | File I/O, the command line, and the Tauri commands. |
 | `src/grammar.ts` | When to lint and how to show the results. Edits made while a lint is running are mapped onto its results, so underlines never land on the wrong words. |
 | `src/editor.ts` | CodeMirror setup and the formatting commands. |
@@ -213,6 +232,7 @@ cargo test --manifest-path src-tauri/Cargo.toml    # Harper bridge, settings, CL
 | `src/reader.ts` | Read aloud: the sentences of the rendered page and their highlights, where to start, the player bar. |
 | `src/speech-text.ts`, `src/speech-rules.ts` | Splitting text into sentences, and the speech rules file with the built-in clean-up. |
 | `src/speech-engine.ts` | The two kinds of voice: an engine's clips, played through an `<audio>` element one sentence ahead, and the webview's own speech; choosing "Automatic". |
+| `src/assist-text.ts`, `src/assist.ts` | Ask Claude: what is sent and how a rewrite is tidied and placed; the panel, which follows the selected text through edits and applies a rewrite only on Accept. |
 | `src/main.ts` | The app shell. |
 
 ## Credits and licence

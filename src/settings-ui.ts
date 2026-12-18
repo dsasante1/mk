@@ -36,6 +36,45 @@ export interface SettingsHooks {
   };
 }
 
+/** In the model menu but never a model: shows a box to type one in. */
+const OTHER_MODEL = "(other)";
+
+/**
+ * Models offered for Claude Code's `--model`. The "latest" aliases follow new
+ * releases by themselves; the versions are what Claude Code 2.1 and the API
+ * listed in December 2026, and anything newer can be typed in. Whether a model
+ * can be used depends on the account's plan; Claude Code says so if not.
+ */
+export const CLAUDE_MODELS: [string, [string, string][]][] = [
+  ["Latest of each", [
+    ["fable", "Fable (most capable)"],
+    ["opus", "Opus"],
+    ["sonnet", "Sonnet"],
+    ["haiku", "Haiku (fastest)"],
+  ]],
+  ["Fable", [
+    ["claude-fable-5-2", "Fable 5.2"],
+    ["claude-fable-5-1", "Fable 5.1"],
+    ["claude-fable-5", "Fable 5"],
+  ]],
+  ["Opus", [
+    ["claude-opus-5-5", "Opus 5.5"],
+    ["claude-opus-5", "Opus 5"],
+    ["claude-opus-4-8", "Opus 4.8"],
+    ["claude-opus-4-7", "Opus 4.7"],
+    ["claude-opus-4-6", "Opus 4.6"],
+  ]],
+  ["Sonnet", [
+    ["claude-sonnet-5-5", "Sonnet 5.5"],
+    ["claude-sonnet-5", "Sonnet 5"],
+    ["claude-sonnet-4-6", "Sonnet 4.6"],
+  ]],
+  ["Haiku", [
+    ["claude-haiku-5-5", "Haiku 5.5"],
+    ["claude-haiku-4-5", "Haiku 4.5"],
+  ]],
+];
+
 export class SettingsDialog {
   private rules: Rule[] = [];
   private words: string[] = [];
@@ -140,6 +179,18 @@ export class SettingsDialog {
       "Kokoro needs a Python with kokoro-onnx and the model with its voices file beside it. ",
       "Other engines can be added under ", h("code", {}, "speechEngines"), " in settings.json. ",
       "A ", h("code", {}, ".mk-speech.json"), " file beside your documents, or in a folder above them, sets how their text is read: words to say differently, sections to skip, and patterns to rewrite."));
+
+    // ---- Claude ----
+    body.append(h("h3", {}, "Claude"));
+    body.append(this.toggle("Ask Claude about selected text (Ctrl+J)", s.assist, (v) => this.set({ assist: v })));
+    body.append(this.modelPicker(s.claudeModel));
+    body.append(this.text("claude program", s.claudeProgram, "Look on PATH and in ~/.local/bin", (v) => this.set({ claudeProgram: v.trim() })));
+    body.append(this.text("Account folder", s.claudeConfigDir, "Claude Code's own (~/.claude)", (v) => this.set({ claudeConfigDir: v.trim() })));
+    body.append(h("p", { class: "hint" },
+      "Select a word or passage and press Ctrl+J to have it explained or rewritten. Text selected in the preview can be asked about; to rewrite it, select it in the editor. ",
+      "mk runs Claude Code, signed in as your own account, with its tools turned off; the selection and the document around it go to Anthropic. ",
+      "A rewrite is shown first and changes the document only when you accept it. ",
+      "The account folder is Claude Code's ", h("code", {}, "CLAUDE_CONFIG_DIR"), ": point it at another folder to use another account, and sign in from the Claude panel."));
 
     // ---- grammar ----
     body.append(h("h3", {}, "Harper"));
@@ -259,6 +310,36 @@ export class SettingsDialog {
       if (Number.isFinite(v)) set(Math.min(max, Math.max(min, v)));
     };
     return this.field(label, inp);
+  }
+
+  /**
+   * The model Claude Code is run with (`--model`): the latest of a family by
+   * its alias, a particular version by its full name, or any other name typed in,
+   * for models newer than this list.
+   */
+  private modelPicker(value: string) {
+    const sel = h("select") as HTMLSelectElement;
+    const add = (parent: HTMLElement, v: string, label: string) => parent.append(h("option", { value: v }, label));
+    add(sel, "", "Claude Code's default");
+    for (const [group, models] of CLAUDE_MODELS) {
+      const g = h("optgroup", { label: group });
+      for (const [v, label] of models) add(g, v, label);
+      sel.append(g);
+    }
+    add(sel, OTHER_MODEL, "Another model…");
+    const known = [...sel.options].some((o) => o.value === value && o.value !== OTHER_MODEL);
+    sel.value = known ? value : OTHER_MODEL;
+
+    const other = h("input", { type: "text", value: known ? "" : value, placeholder: "Full model name, e.g. claude-opus-5-5" }) as HTMLInputElement;
+    const otherField = this.field("Model name", other);
+    otherField.hidden = known;
+    other.onchange = () => { const v = other.value.trim(); if (v) this.set({ claudeModel: v }); };
+    sel.onchange = () => {
+      otherField.hidden = sel.value !== OTHER_MODEL;
+      if (sel.value === OTHER_MODEL) { other.focus(); return; }
+      this.set({ claudeModel: sel.value });
+    };
+    return h("div", {}, this.field("Model", sel), otherField);
   }
 
   private text(label: string, value: string, placeholder: string, set: (v: string) => void) {
