@@ -7,6 +7,7 @@
 //! thread (`grammar.rs`). Rendering, editing and every decision about what to
 //! show live in the TypeScript under `src/`.
 
+mod claude;
 mod engines;
 mod grammar;
 mod settings;
@@ -37,6 +38,8 @@ struct AppState {
     places: Mutex<Vec<speech::Place>>,
     /// Speech engines kept running between sentences, such as Kokoro.
     servers: Arc<engines::Servers>,
+    /// Claude Code programs running for the assistant.
+    claude: Arc<claude::Runs>,
 }
 
 fn config_of(s: &Settings, words: &[String]) -> Config {
@@ -317,6 +320,57 @@ fn speech_place_set(state: State<'_, AppState>, place: speech::Place) -> Result<
     speech::save_places_to(&state.dir, &p)
 }
 
+// ---------------------------------------------------------------- Claude Code
+
+/// Who Claude Code is signed in as. Runs the CLI, so off the main thread.
+#[tauri::command]
+async fn claude_status(state: State<'_, AppState>) -> Result<claude::Status, String> {
+    let cfg = claude::Config::new(&state.settings.lock().unwrap());
+    tauri::async_runtime::spawn_blocking(move || claude::status(&cfg)).await.map_err(|e| e.to_string())
+}
+
+/// Ask once; the answer streams to `on_event` and this returns when it ends.
+#[tauri::command]
+async fn claude_ask(
+    state: State<'_, AppState>,
+    id: u32,
+    system: String,
+    prompt: String,
+    on_event: tauri::ipc::Channel<claude::Event>,
+) -> Result<(), String> {
+    let cfg = claude::Config::new(&state.settings.lock().unwrap());
+    let runs = state.claude.clone();
+    tauri::async_runtime::spawn_blocking(move || claude::ask(&cfg, &runs, id, &system, &prompt, &on_event))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn claude_cancel(state: State<'_, AppState>, id: u32) {
+    state.claude.cancel(id);
+}
+
+/// Sign in. What the CLI prints streams to `on_output`; resolves at its exit.
+#[tauri::command]
+async fn claude_login(state: State<'_, AppState>, on_output: tauri::ipc::Channel<String>) -> Result<bool, String> {
+    let cfg = claude::Config::new(&state.settings.lock().unwrap());
+    let runs = state.claude.clone();
+    let token = runs.issue_login();
+    tauri::async_runtime::spawn_blocking(move || claude::login(&cfg, &runs, token, &on_output))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn claude_login_code(state: State<'_, AppState>, code: String) -> Result<(), String> {
+    claude::login_code(&state.claude, &code)
+}
+
+#[tauri::command]
+fn claude_login_cancel(state: State<'_, AppState>) {
+    state.claude.cancel_login();
+}
+
 #[derive(Serialize)]
 struct About {
     version: &'static str,
@@ -343,6 +397,7 @@ fn main() {
         recent: Mutex::new(settings::recent_from(&dir)),
         places: Mutex::new(speech::places_from(&dir)),
         servers: Arc::new(engines::Servers::default()),
+        claude: Arc::new(claude::Runs::default()),
         settings: Mutex::new(s),
         words: Mutex::new(words),
         dir,
@@ -357,10 +412,18 @@ fn main() {
             settings_get, settings_set, words_get, word_add, word_remove,
             ignored_get, ignore_add, ignore_clear, recent_get, recent_add,
             recent_clear, about, speech_info, speech_say, speech_rules,
-            speech_place_get, speech_place_set,
+            speech_place_get, speech_place_set, claude_status, claude_ask,
+            claude_cancel, claude_login, claude_login_code, claude_login_cancel,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running mk");
+        .build(tauri::generate_context!())
+        .expect("error while running mk")
+        .run(|app, event| {
+            // A Claude Code program left behind would hold a sign-in open, or
+            // run an answer nobody will read.
+            if let tauri::RunEvent::Exit = event {
+                app.state::<AppState>().claude.stop_all();
+            }
+        });
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 // The Rust side, typed. Every `invoke` in the app goes through here, so a
 // renamed command is one compile error rather than a silent runtime failure.
 
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 
 export interface Fix {
   label: string;
@@ -63,6 +63,14 @@ export interface Settings {
   speechKokoroModel: string;
   /** More engines, added by hand in settings.json (see `EngineSpec` in settings.rs). */
   speechEngines: EngineSpec[];
+  /** Ask Claude Code about the selection (Ctrl+J). Off until turned on: it sends document text to Anthropic. */
+  assist: boolean;
+  /** The `claude` program; "" means look on PATH and in the usual places. */
+  claudeProgram: string;
+  /** `CLAUDE_CONFIG_DIR` for the account to use; "" means Claude Code's own. */
+  claudeConfigDir: string;
+  /** A model alias (`sonnet`, `opus`, `haiku`) or full name; "" is Claude Code's default. */
+  claudeModel: string;
   /** How the editor and preview sides are split into panes (panes.ts); checked on load. */
   panes?: { editor?: unknown; preview?: unknown };
   // Keys a newer build wrote ride along untouched.
@@ -128,6 +136,25 @@ export interface About {
   config_dir: string;
 }
 
+/** Who Claude Code is signed in as, or why it cannot be used. */
+export interface ClaudeStatus {
+  program: string | null;
+  problem: string | null;
+  loggedIn: boolean;
+  /** `claude.ai` for a subscription; something else for an API key or a cloud provider. */
+  authMethod: string | null;
+  email: string | null;
+  configDir: string | null;
+  /** `firstParty` is Anthropic; otherwise where the environment sends requests (Bedrock, Vertex…). */
+  apiProvider: string | null;
+}
+
+/** One piece of an answer, as it streams (`claude.rs` `Event`). */
+export type ClaudeEvent =
+  | { kind: "text"; text: string }
+  | { kind: "failed"; code: string; message: string }
+  | { kind: "done"; isError: boolean; result: string; cost: number | null };
+
 export const api = {
   launch: () => invoke<Launch>("launch"),
   readFile: (path: string) => invoke<Doc>("read_file", { path }),
@@ -153,6 +180,22 @@ export const api = {
   speechRules: (path: string) => invoke<RulesFile | null>("speech_rules", { path }),
   placeGet: (path: string) => invoke<Place | null>("speech_place_get", { path }),
   placeSet: (place: Place) => invoke<void>("speech_place_set", { place }),
+  claudeStatus: () => invoke<ClaudeStatus>("claude_status"),
+  /** Resolves when the answer is complete; rejects with "cancelled" if stopped. */
+  claudeAsk: (id: number, system: string, prompt: string, onEvent: (e: ClaudeEvent) => void) => {
+    const ch = new Channel<ClaudeEvent>();
+    ch.onmessage = onEvent;
+    return invoke<void>("claude_ask", { id, system, prompt, onEvent: ch });
+  },
+  claudeCancel: (id: number) => invoke<void>("claude_cancel", { id }),
+  /** Resolves with whether the sign-in worked, once the CLI exits. */
+  claudeLogin: (onOutput: (chunk: string) => void) => {
+    const ch = new Channel<string>();
+    ch.onmessage = onOutput;
+    return invoke<boolean>("claude_login", { onOutput: ch });
+  },
+  claudeLoginCode: (code: string) => invoke<void>("claude_login_code", { code }),
+  claudeLoginCancel: () => invoke<void>("claude_login_cancel"),
 };
 
 export const DIALECTS = ["American", "British", "Canadian", "Australian", "Indian"];

@@ -507,6 +507,61 @@ dialog#settings h2 { margin: 0; font-size: 16px; }
   font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
+/* ---------------------------------------------------------------- Claude panel */
+
+#btn-assist.on { background: var(--accent-soft); color: var(--fg); }
+#assist {
+  /* Left of the section rail (#section-nav), so its dashes stay reachable. */
+  position: absolute; z-index: 18; top: 54px; right: calc(var(--problems-w) + 56px);
+  width: min(380px, calc(100% - 72px)); max-height: calc(100% - 70px); overflow-y: auto;
+  display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 12px;
+  background: var(--bg-raised); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow);
+}
+#assist[hidden] { display: none; }
+#assist > header { display: flex; align-items: center; gap: 8px; }
+#assist .as-title { font-weight: 600; }
+#assist .as-account { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#assist .as-account.off { color: var(--faint); font-style: italic; }
+#assist .as-quote {
+  border-left: 3px solid var(--accent); padding: 4px 8px; color: var(--muted); font-size: 12.5px;
+  max-height: 7.5em; overflow: hidden; white-space: pre-wrap; word-break: break-word;
+}
+#assist .as-quote.whole { font-style: italic; color: var(--faint); }
+#assist .as-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+#assist .as-chips .chip { cursor: pointer; }
+#assist .as-chips .chip:disabled, #assist .as-chips .chip.dim { opacity: 0.45; cursor: default; }
+#assist .as-input, #assist .as-code {
+  width: 100%; resize: vertical; min-height: 2.6em; padding: 6px 8px; font: inherit; font-size: 13px; color: var(--fg);
+  background: var(--bg); border: 1px solid var(--border); border-radius: 7px;
+}
+#assist .as-code { min-height: 0; flex: 1; min-width: 0; }
+#assist .as-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+#assist .as-row button, #assist .as-out button { border: 1px solid var(--border); background: var(--bg); font-size: 12.5px; }
+#assist button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+#assist button:disabled { opacity: 0.5; cursor: default; }
+#assist .as-note, #assist .as-hint, #assist .as-wait { color: var(--muted); font-size: 12.5px; }
+#assist .as-note[hidden] { display: none; }
+#assist .as-error { color: var(--hp-spelling); font-size: 12.5px; margin-bottom: 6px; }
+#assist .as-out { font-size: 13.5px; line-height: 1.55; overflow-wrap: anywhere; }
+#assist .as-out:empty { display: none; }
+#assist .as-out > :first-child { margin-top: 0; }
+#assist .as-out > :last-child { margin-bottom: 0; }
+#assist .as-out code { font-family: var(--mono); font-size: 0.92em; }
+#assist .as-out pre { overflow-x: auto; }
+#assist .as-signin { display: flex; flex-direction: column; gap: 8px; }
+#assist .as-acct { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+#assist .as-acct:empty { display: none; }
+#assist .as-acct .as-signin { align-self: stretch; }
+#assist .as-url { font-family: var(--mono); font-size: 11px; word-break: break-all; user-select: all; color: var(--muted); }
+#assist .as-proposal { display: flex; flex-direction: column; gap: 6px; }
+#assist .as-proposal[hidden] { display: none; }
+#assist .as-label { font-size: 11.5px; color: var(--faint); text-transform: uppercase; letter-spacing: 0.04em; }
+#assist .as-new {
+  white-space: pre-wrap; word-break: break-word; font-size: 13.5px; padding: 8px 10px; border-radius: 7px;
+  background: var(--accent-soft); border: 1px solid var(--border); min-height: 2em;
+}
+#assist .as-foot { color: var(--faint); font-size: 11.5px; border-top: 1px solid var(--border); padding-top: 8px; }
+
 /* ---------------------------------------------------------------- narrow windows */
 
 /* Below 760px the editor and preview stack instead of sitting side by side,

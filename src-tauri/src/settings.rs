@@ -63,6 +63,15 @@ pub struct Settings {
     /// one entry neither drops the list on load nor erases it on the next
     /// save; [`engine_specs`] reads each entry on its own.
     pub speech_engines: Value,
+    /// Ask Claude Code about the selection (Ctrl+J). Off until the user turns
+    /// it on, because it sends document text to Anthropic.
+    pub assist: bool,
+    /// The `claude` program. Empty means look on PATH and in the usual places.
+    pub claude_program: String,
+    /// `CLAUDE_CONFIG_DIR` for the account to use. Empty means the CLI's own.
+    pub claude_config_dir: String,
+    /// A model alias (`sonnet`, `opus`, `haiku`) or full name; empty is the CLI's default.
+    pub claude_model: String,
     /// Keys a newer build wrote. Kept so a save cannot drop them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -140,6 +149,10 @@ impl Default for Settings {
             speech_kokoro_python: String::new(),
             speech_kokoro_model: String::new(),
             speech_engines: Value::Array(Vec::new()),
+            assist: false,
+            claude_program: String::new(),
+            claude_config_dir: String::new(),
+            claude_model: "sonnet".into(),
             extra: Map::new(),
         }
     }
