@@ -17,11 +17,11 @@ import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
 import DOMPurify from "dompurify";
 import { api, type Settings, type SpeechInfo } from "./api";
 import { icons } from "./icons";
-import { render } from "./markdown";
+import { renderDoc } from "./markdown";
 import { autoChoice, ClipEngine, parseVoice, SystemEngine, systemVoices, usable, voiceLabel, voiceSetting, type Engine } from "./speech-engine";
 import { noRules, parseRules, speakable, type Rules } from "./speech-rules";
 import { relocate, sentences } from "./speech-text";
-import { baseName, trimEndOf } from "./text";
+import { baseName, trimEndOf, type DocKind } from "./text";
 
 export interface Sentence {
   /** As shown on the page. */
@@ -39,7 +39,7 @@ export interface Sentence {
 /** A sentence never runs across one of these: each is read on its own. */
 const BLOCK = "p,li,h1,h2,h3,h4,h5,h6,td,th,pre,blockquote,dt,dd,summary,details,figcaption,caption,div,article,section";
 /** Never read. */
-const SILENT = "script,style,noscript,svg,math,input,button,select,textarea,thead,pre.front-matter";
+const SILENT = "script,style,noscript,svg,math,input,button,select,textarea,thead,pre.front-matter,.as-pv";
 
 export const SPEEDS = [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 
@@ -62,6 +62,50 @@ function rangeOf(nodes: Text[], from: number, to: number): Range {
 }
 
 const sectionName = (text: string) => trimEndOf(text.trim(), ".:").toLowerCase();
+
+/**
+ * The source line a sentence starts on: its block's, unless it starts inside
+ * an element of the block that has a line of its own (a plain-text line,
+ * `span.ln`). Elements outside the block are never looked at, so a Markdown
+ * block reads exactly as it always did.
+ */
+function lineOf(nodes: Text[], offset: number, block: Element, blockLine: number): number {
+  let at = 0;
+  for (const n of nodes) {
+    if (offset < at + n.data.length) {
+      const el = n.parentElement?.closest<HTMLElement>("[data-line]");
+      return el && el !== block && block.contains(el) ? Number(el.dataset.line) || blockLine : blockLine;
+    }
+    at += n.data.length;
+  }
+  return blockLine;
+}
+
+/**
+ * In a plain-text paragraph, a line that opens like a log record — a date or
+ * time (`2026-12-29`, `10:01`, `29/12`) — starts a new sentence, punctuated
+ * or not. Prose that wraps before a plain number ("signed in\n1648 and…")
+ * reads on; one that wraps before "3.5" or "10:30" is split. (A line opening
+ * with `[` already starts a sentence in `sentences`.)
+ */
+const RECORD_BREAK = /\n(?=\d{1,4}[-:/.]\d)/g;
+/** In a log (`p.by-line`) every line is a record: numbered, lowercase, a stack frame. */
+const LINE_BREAK = /\n/g;
+
+function splitRecords(text: string, pieces: { from: number; to: number }[], at: RegExp): { from: number; to: number }[] {
+  const out: { from: number; to: number }[] = [];
+  for (const p of pieces) {
+    let from = p.from;
+    at.lastIndex = from;
+    for (let m = at.exec(text); m && m.index < p.to; m = at.exec(text)) {
+      const end = text.slice(from, m.index).trimEnd().length + from;
+      if (end > from) out.push({ from, to: end });
+      from = m.index + 1;
+    }
+    if (p.to > from) out.push({ from, to: p.to });
+  }
+  return out;
+}
 
 /** Every sentence under `root`, in reading order, with the rules applied. */
 export function collect(root: HTMLElement, rules: Rules, skipCode: boolean): Sentence[] {
@@ -92,7 +136,7 @@ export function collect(root: HTMLElement, rules: Rules, skipCode: boolean): Sen
     if (skipping) continue;
     if (!heading && rules.skipStarting.some((p) => text.trimStart().startsWith(p))) continue;
 
-    const line = Number(run.block.closest<HTMLElement>("[data-line]")?.dataset.line ?? 0) || 0;
+    const blockLine = Number(run.block.closest<HTMLElement>("[data-line]")?.dataset.line ?? 0) || 0;
     // A table cell is said with its column's header: "Route: private liquidation".
     let label = "";
     if (run.block instanceof HTMLTableCellElement && run.block.cellIndex > 0) {
@@ -101,14 +145,17 @@ export function collect(root: HTMLElement, rules: Rules, skipCode: boolean): Sen
     }
     let first = true;
     // A heading is one sentence however it is punctuated: "14. Insolvency" is a title, not two sentences.
-    const pieces = heading ? [{ from: text.search(/\S/), to: text.trimEnd().length }] : sentences(text, rules.abbreviations);
+    const found = heading ? [{ from: text.search(/\S/), to: text.trimEnd().length }] : sentences(text, rules.abbreviations);
+    const pieces = run.block.matches("p.plain")
+      ? splitRecords(text, found, run.block.matches(".by-line") ? LINE_BREAK : RECORD_BREAK)
+      : found;
     for (const piece of pieces) {
       const shown = text.slice(piece.from, piece.to);
       let speak = speakable(shown, rules, heading ? "heading" : "text");
       if (!speak) continue;
       if (label && first) speak = `${label}: ${speak}`;
       first = false;
-      out.push({ text: shown, speak, range: live ? rangeOf(run.nodes, piece.from, piece.to) : null, line, heading });
+      out.push({ text: shown, speak, range: live ? rangeOf(run.nodes, piece.from, piece.to) : null, line: lineOf(run.nodes, piece.from, run.block, blockLine), heading });
     }
   }
   return out;
@@ -161,6 +208,10 @@ export interface ReaderHooks {
   pane(): HTMLElement;
   /** The document's text, rendered off screen when the preview is hidden. */
   source(): string;
+  /** How the source is read; Markdown when not given. */
+  kind?(): DocKind;
+  /** A log: each line is read on its own. */
+  byLine?(): boolean;
   editor(): EditorView;
   /** Whether the editor is on screen, so it should follow the reading. */
   editorShown(): boolean;
@@ -375,7 +426,7 @@ export class Reader {
     const shown = this.hooks.preview();
     if (shown) return collect(shown, this.rules, skipCode);
     const off = document.createElement("article");
-    off.innerHTML = DOMPurify.sanitize(render(this.hooks.source()), {
+    off.innerHTML = DOMPurify.sanitize(renderDoc(this.hooks.source(), this.hooks.kind?.() ?? "markdown", this.hooks.byLine?.() ?? false), {
       SANITIZE_NAMED_PROPS: true, ADD_ATTR: ["data-line"], FORBID_TAGS: ["style", "form", "img"],
     });
     return collect(off, this.rules, skipCode);

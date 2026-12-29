@@ -33,6 +33,8 @@ pub struct Settings {
     pub section_nav: bool,
     /// Editor share of the split, 0–1.
     pub split: f64,
+    /// Width of the docked Claude panel in pixels; 0 means the default.
+    pub assist_width: f64,
     pub problems_open: bool,
     pub grammar: bool,
     pub dialect: String,
@@ -72,6 +74,21 @@ pub struct Settings {
     pub claude_config_dir: String,
     /// A model alias (`sonnet`, `opus`, `haiku`) or full name; empty is the CLI's default.
     pub claude_model: String,
+    /// Save the Claude panel's questions and answers in `assist-history.json`
+    /// (`history.rs`), so they outlast a restart. Off: kept until mk closes.
+    pub claude_history: bool,
+    /// Save the Claude panel's conversations in `assist-chats.json`
+    /// (`chats.rs`), so one carries on after a restart. On by default.
+    pub claude_keep_chats: bool,
+    /// Let Claude Code keep its own record of each request, in one fixed
+    /// folder (`claude-sessions` here), so `claude --resume` run there finds
+    /// them. Off: `--no-session-persistence`, nothing kept.
+    pub claude_keep_sessions: bool,
+    /// Run Claude Code the way a terminal session runs it: every tool (Bash,
+    /// Read, Edit, web, MCP servers), the user's own settings, hooks and
+    /// `CLAUDE.md`, and no permission prompts (`bypassPermissions`). Off: the
+    /// sandbox, no tools for an ask and a confined Read/Edit for an edit.
+    pub claude_full_access: bool,
     /// Keys a newer build wrote. Kept so a save cannot drop them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -137,6 +154,7 @@ impl Default for Settings {
             sync_scroll: true,
             section_nav: true,
             split: 0.5,
+            assist_width: 0.0,
             problems_open: false,
             grammar: true,
             dialect: "American".into(),
@@ -153,6 +171,10 @@ impl Default for Settings {
             claude_program: String::new(),
             claude_config_dir: String::new(),
             claude_model: "sonnet".into(),
+            claude_history: false,
+            claude_keep_chats: true,
+            claude_keep_sessions: false,
+            claude_full_access: true,
             extra: Map::new(),
         }
     }
@@ -267,6 +289,31 @@ pub fn push_recent(recent: &mut Vec<String>, path: String) {
 /// replaces the link with a regular file, which quietly forks a dotfile
 /// managed from somewhere else. Permissions of an existing file are carried
 /// over, because a rename installs the temporary file's mode, not the old one.
+/**
+ * The JSON list in `file`, for a writer that will save it back. Unlike the
+ * tolerant loads used for showing a list, this never turns "could not read"
+ * into "empty", which the save would then make true:
+ * - no file: an empty list;
+ * - a file that cannot be read (permissions, I/O): an error, and nothing is written;
+ * - a file that is not a JSON list (damaged, half-written, not UTF-8): it is
+ *   moved aside to `<name>.<seconds>.bak`, kept for the user, and the list starts empty.
+ */
+pub fn load_list_for_write(file: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let bytes = match std::fs::read(file) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
+    if let Ok(serde_json::Value::Array(list)) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+        return Ok(list);
+    }
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let aside = file.with_file_name(format!("{name}.{secs}.bak"));
+    std::fs::rename(file, &aside).map_err(|e| format!("{} could not be read and could not be kept aside as {}: {e}", file.display(), aside.display()))?;
+    Ok(Vec::new())
+}
+
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let parent = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));

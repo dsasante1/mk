@@ -20,6 +20,8 @@ import { languages } from "@codemirror/language-data";
 import { yamlFrontmatter } from "@codemirror/lang-yaml";
 import { tags as t } from "@lezer/highlight";
 import type { Settings } from "./api";
+import { mapSelectionThrough } from "./selection";
+import type { DocKind } from "./text";
 
 const chrome = EditorView.theme({
   "&": { color: "var(--fg)", backgroundColor: "var(--bg)", height: "100%" },
@@ -128,6 +130,27 @@ const run = (f: (s: EditorState) => TransactionSpec): Command => (view) => {
   return true;
 };
 
+/**
+ * The one change that turns `a` into `b`: everything between their common
+ * start and common end. Null when they are the same. Linear, so it is cheap
+ * even for a file at the 8 MB read limit.
+ */
+export function minimalChange(a: string, b: string): { from: number; to: number; insert: string } | null {
+  if (a === b) return null;
+  const max = Math.min(a.length, b.length);
+  let start = 0;
+  while (start < max && a.charCodeAt(start) === b.charCodeAt(start)) start++;
+  let end = 0;
+  while (end < max - start && a.charCodeAt(a.length - 1 - end) === b.charCodeAt(b.length - 1 - end)) end++;
+  // Never split a surrogate pair: CodeMirror positions are UTF-16 units, but
+  // half a character is not text.
+  if (start > 0 && isHigh(a.charCodeAt(start - 1))) start--;
+  if (end > 0 && isLow(a.charCodeAt(a.length - end))) end--;
+  return { from: start, to: a.length - end, insert: b.slice(start, b.length - end) };
+}
+const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff;
+const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff;
+
 export interface EditorHooks {
   onUpdate(u: ViewUpdate): void;
   keys: { key: string; run: Command; shift?: Command; preventDefault?: boolean }[];
@@ -154,9 +177,37 @@ function settingsExt(s: Settings): Extension[] {
   ];
 }
 
+/**
+ * What a document's kind brings: for Markdown, its language (front matter as
+ * YAML, not a setext heading — which is what plain Markdown makes of
+ * `title: x` followed by `---`) and the formatting keys; for plain text,
+ * nothing, so `*word*` stays as typed and Ctrl+B adds no stars. One array per
+ * kind, made once, so a state can be asked which one it holds.
+ */
+let kindExts: Record<DocKind, Extension[]> | null = null;
+function kindExt(kind: DocKind): Extension[] {
+  kindExts ??= {
+    markdown: [
+      yamlFrontmatter({ content: markdown({ base: markdownLanguage, codeLanguages: languages }) }),
+      keymap.of([
+        { key: "Mod-b", run: run((s) => toggleWrap(s, "**")) },
+        { key: "Mod-i", run: run((s) => toggleWrap(s, "*")) },
+        { key: "Mod-`", run: run((s) => toggleWrap(s, "`")) },
+        { key: "Mod-Shift-x", run: run((s) => toggleWrap(s, "~~")) },
+        { key: "Mod-k", run: run(insertLink) },
+        { key: "Mod-h", run: run(cycleHeading) },
+      ]),
+    ],
+    text: [],
+  };
+  return kindExts[kind];
+}
+
 export class Editor {
   readonly view: EditorView;
   private settingsComp = new Compartment();
+  private kindComp = new Compartment();
+  private kind: DocKind = "markdown";
   private extra: Extension[];
   private history: boolean;
 
@@ -184,22 +235,15 @@ export class Editor {
         crosshairCursor(),
         highlightActiveLine(),
         highlightSelectionMatches(),
-        // Front matter is YAML, not a setext heading — which is what plain
-        // Markdown makes of `title: x` followed by `---`.
-        yamlFrontmatter({ content: markdown({ base: markdownLanguage, codeLanguages: languages }) }),
         syntaxHighlighting(prose),
         placeholder("Start writing…"),
         EditorView.contentAttributes.of({ spellcheck: "false", autocorrect: "off", autocapitalize: "off" }),
         this.settingsComp.of(settingsExt(s)),
         ...this.extra,
+        // The hooks' keys come before the formatting keys, as they always have.
+        keymap.of(this.hooks.keys),
+        this.kindComp.of(kindExt(this.kind)),
         keymap.of([
-          ...this.hooks.keys,
-          { key: "Mod-b", run: run((s) => toggleWrap(s, "**")) },
-          { key: "Mod-i", run: run((s) => toggleWrap(s, "*")) },
-          { key: "Mod-`", run: run((s) => toggleWrap(s, "`")) },
-          { key: "Mod-Shift-x", run: run((s) => toggleWrap(s, "~~")) },
-          { key: "Mod-k", run: run(insertLink) },
-          { key: "Mod-h", run: run(cycleHeading) },
           ...defaultKeymap,
           ...searchKeymap,
           ...historyKeymap,
@@ -224,8 +268,13 @@ export class Editor {
   replaceKeepingPlace(text: string) {
     const v = this.view;
     const top = v.scrollDOM.scrollTop;
-    const head = Math.min(v.state.selection.main.head, text.length);
-    v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: text }, selection: { anchor: head } });
+    const change = minimalChange(v.state.doc.toString(), text);
+    if (!change) return;
+    // Only the part that differs: a log that grew by a line costs undo
+    // history that line, not a second copy of the whole file. The selection
+    // moves with it, so text changed above the cursor does not shift it.
+    const changes = v.state.changes(change);
+    v.dispatch({ changes, selection: mapSelectionThrough(v.state.selection, changes, change) });
     v.scrollDOM.scrollTop = top;
   }
 
@@ -237,6 +286,17 @@ export class Editor {
     this.view.setState(state);
     this.apply(this.settings!);
     this.hooks.replaced?.();
+  }
+
+  /**
+   * Read the document as Markdown or as plain text. A reconfigure, not a new
+   * state, so undo survives it (Save As to `x.txt` mid-edit). A state put back
+   * by `restore` carries its own kind; this checks the state, not a cache.
+   */
+  setKind(kind: DocKind) {
+    this.kind = kind;
+    if (this.kindComp.get(this.view.state) === kindExt(kind)) return;
+    this.view.dispatch({ effects: this.kindComp.reconfigure(kindExt(kind)) });
   }
 
   get doc(): Text { return this.view.state.doc; }

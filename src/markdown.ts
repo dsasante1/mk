@@ -12,7 +12,7 @@
 
 import markdownit, { type MarkdownIt, type Token } from "markdown-it";
 import hljs from "highlight.js/lib/common";
-import { slugify } from "./text";
+import { slugify, type DocKind } from "./text";
 
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
@@ -148,6 +148,43 @@ export function render(src: string): string {
   return `<pre class="front-matter" data-line="0"><code>${escapeHtml(meta)}</code></pre>\n${html}`;
 }
 
+/**
+ * Plain text → HTML, for a `.txt` document. Paragraphs are split on blank
+ * lines and each carries its first source line, as Markdown blocks do, so
+ * scroll sync, find, read-aloud and Ask Claude line up without knowing the
+ * difference. Everything is escaped: in a text file `<b>` is four characters.
+ * Single line breaks stay as `\n` text — shown by `white-space: pre-wrap` on
+ * `p.plain`, and read as a space by read-aloud and find, as Markdown's soft
+ * breaks are — and runs of spaces keep their width.
+ */
+export function renderPlain(src: string, byLine = false): string {
+  const lines = src.split("\n");
+  const out: string[] = [];
+  let start = -1;
+  const flush = (end: number) => {
+    if (start < 0) return;
+    // Each line carries its own number too: a log has no blank lines, and one
+    // block for the whole file would put every line at line 0 for scroll
+    // sync, read-aloud and Ask Claude's suggestion boxes.
+    const body = lines.slice(start, end)
+      .map((l, i) => `<span class="ln" data-line="${start + i}">${escapeHtml(l.replace(/\r$/, ""))}</span>`)
+      .join("\n");
+    out.push(`<p class="plain${byLine ? " by-line" : ""}" data-line="${start}">${body}</p>`);
+    start = -1;
+  };
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim() === "") flush(i);
+    else if (start < 0) start = i;
+  }
+  flush(lines.length);
+  return out.join("\n") + (out.length ? "\n" : "");
+}
+
+/** The preview's HTML for a document of either kind. Not safe as-is: see `render`. */
+export function renderDoc(src: string, kind: DocKind, byLine = false): string {
+  return kind === "text" ? renderPlain(src, byLine) : render(src);
+}
+
 export interface Heading {
   /** 0-based source line, as the editor has it. */
   line: number;
@@ -160,7 +197,9 @@ export interface Heading {
  * `#` inside a code fence is not one and a setext heading is. Works without
  * the preview, which the editor-only view never renders.
  */
-export function headings(src: string): Heading[] {
+export function headings(src: string, kind: DocKind = "markdown"): Heading[] {
+  // A text file has no headings: a line of `#` there is just a line.
+  if (kind === "text") return [];
   shared ??= createRenderer();
   const { body, offset } = frontMatter(src);
   const toks = shared.parse(body, {});

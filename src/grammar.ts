@@ -13,6 +13,7 @@ import { ChangeSet, type ChangeDesc } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { setDiagnostics, type Diagnostic, type Action } from "@codemirror/lint";
 import { api, type Issue } from "./api";
+import { docKind } from "./text";
 
 export type Group = "spelling" | "grammar" | "style";
 
@@ -124,7 +125,8 @@ export class Grammar {
     this.pending = ChangeSet.empty(text.length);
     let result: Issue[];
     try {
-      result = await api.lint(text);
+      // A .txt file is prose throughout: Harper checks backticks and indents too.
+      result = await api.lint(text, docKind(this.hooks.path()) === "markdown");
     } catch (e) {
       if (String(e) === "superseded" || g !== this.gen) return;
       this.hooks.onIssues(this.issues, "error");

@@ -8,6 +8,8 @@
 //! show live in the TypeScript under `src/`.
 
 mod claude;
+mod chats;
+mod history;
 mod engines;
 mod grammar;
 mod settings;
@@ -40,6 +42,10 @@ struct AppState {
     servers: Arc<engines::Servers>,
     /// Claude Code programs running for the assistant.
     claude: Arc<claude::Runs>,
+    /// Held while `assist-history.json` is read and rewritten.
+    history: Mutex<()>,
+    /// Held while `assist-chats.json` is read and rewritten.
+    chats: Mutex<()>,
 }
 
 fn config_of(s: &Settings, words: &[String]) -> Config {
@@ -170,9 +176,11 @@ fn file_mtime(path: String) -> Option<u64> {
 }
 
 #[tauri::command]
-async fn lint(state: State<'_, AppState>, text: String) -> Result<Vec<Issue>, String> {
+async fn lint(state: State<'_, AppState>, text: String, markdown: Option<bool>) -> Result<Vec<Issue>, String> {
     let g = state.grammar.clone();
-    tauri::async_runtime::spawn_blocking(move || g.lint(text)).await.map_err(|e| e.to_string())?
+    // Missing means Markdown, which is what every older frontend meant.
+    let markdown = markdown.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || g.lint(text, markdown)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -325,7 +333,7 @@ fn speech_place_set(state: State<'_, AppState>, place: speech::Place) -> Result<
 /// Who Claude Code is signed in as. Runs the CLI, so off the main thread.
 #[tauri::command]
 async fn claude_status(state: State<'_, AppState>) -> Result<claude::Status, String> {
-    let cfg = claude::Config::new(&state.settings.lock().unwrap());
+    let cfg = claude::Config::new(&state.settings.lock().unwrap(), &state.dir);
     tauri::async_runtime::spawn_blocking(move || claude::status(&cfg)).await.map_err(|e| e.to_string())
 }
 
@@ -334,13 +342,36 @@ async fn claude_status(state: State<'_, AppState>) -> Result<claude::Status, Str
 async fn claude_ask(
     state: State<'_, AppState>,
     id: u32,
+    label: String,
     system: String,
     prompt: String,
     on_event: tauri::ipc::Channel<claude::Event>,
 ) -> Result<(), String> {
-    let cfg = claude::Config::new(&state.settings.lock().unwrap());
+    let cfg = claude::Config::new(&state.settings.lock().unwrap(), &state.dir);
     let runs = state.claude.clone();
-    tauri::async_runtime::spawn_blocking(move || claude::ask(&cfg, &runs, id, &system, &prompt, &on_event))
+    tauri::async_runtime::spawn_blocking(move || claude::ask(&cfg, &runs, id, &label, &system, &prompt, &on_event))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Have Claude Code edit a copy of the document; returns the copy as it left
+/// it, or `None` if it answered with a failure (sent on `on_event`). Nothing on
+/// disk is touched: the panel shows the changes and applies them on Accept.
+#[tauri::command]
+async fn claude_edit(
+    state: State<'_, AppState>,
+    id: u32,
+    label: String,
+    system: String,
+    prompt: String,
+    document: String,
+    markdown: Option<bool>,
+    on_event: tauri::ipc::Channel<claude::Event>,
+) -> Result<Option<String>, String> {
+    let cfg = claude::Config::new(&state.settings.lock().unwrap(), &state.dir);
+    let runs = state.claude.clone();
+    let markdown = markdown.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || claude::edit_as(&cfg, &runs, id, &label, &system, &prompt, &document, markdown, &on_event))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -353,7 +384,7 @@ fn claude_cancel(state: State<'_, AppState>, id: u32) {
 /// Sign in. What the CLI prints streams to `on_output`; resolves at its exit.
 #[tauri::command]
 async fn claude_login(state: State<'_, AppState>, on_output: tauri::ipc::Channel<String>) -> Result<bool, String> {
-    let cfg = claude::Config::new(&state.settings.lock().unwrap());
+    let cfg = claude::Config::new(&state.settings.lock().unwrap(), &state.dir);
     let runs = state.claude.clone();
     let token = runs.issue_login();
     tauri::async_runtime::spawn_blocking(move || claude::login(&cfg, &runs, token, &on_output))
@@ -369,6 +400,102 @@ fn claude_login_code(state: State<'_, AppState>, code: String) -> Result<(), Str
 #[tauri::command]
 fn claude_login_cancel(state: State<'_, AppState>) {
     state.claude.cancel_login();
+}
+
+// ---------------------------------------------------------------- the Claude panel's history
+
+/// Saved questions and answers, newest first; none while saving is off.
+#[tauri::command(async)]
+fn assist_history_get(state: State<'_, AppState>) -> Vec<history::Entry> {
+    if !state.settings.lock().unwrap().claude_history {
+        return Vec::new();
+    }
+    let _file = state.history.lock().unwrap();
+    history::load(&state.dir)
+}
+
+/// Save one finished request. Checked here as well as in the panel: with
+/// saving off, nothing reaches the disk.
+#[tauri::command(async)]
+fn assist_history_add(state: State<'_, AppState>, entry: history::Entry) -> Result<(), String> {
+    if !state.settings.lock().unwrap().claude_history {
+        return Ok(());
+    }
+    let _file = state.history.lock().unwrap();
+    history::add(&state.dir, entry)
+}
+
+#[tauri::command(async)]
+fn assist_history_outcome(state: State<'_, AppState>, id: String, outcome: String) -> Result<(), String> {
+    if !state.settings.lock().unwrap().claude_history {
+        return Ok(());
+    }
+    let _file = state.history.lock().unwrap();
+    history::set_outcome(&state.dir, &id, &outcome)
+}
+
+/// Remove the saved history, whether saving is on or not.
+#[tauri::command(async)]
+fn assist_history_clear(state: State<'_, AppState>) -> Result<(), String> {
+    let _file = state.history.lock().unwrap();
+    history::clear(&state.dir)
+}
+
+/// How many entries are saved, for Settings; counted whether saving is on or not.
+#[tauri::command(async)]
+fn assist_history_count(state: State<'_, AppState>) -> usize {
+    let _file = state.history.lock().unwrap();
+    history::load(&state.dir).len()
+}
+
+// ---------------------------------------------------------------- the Claude panel's conversations
+
+/// Saved conversations, most recent first; none while keeping them is off.
+#[tauri::command(async)]
+fn assist_chats_get(state: State<'_, AppState>) -> Vec<chats::Chat> {
+    if !state.settings.lock().unwrap().claude_keep_chats {
+        return Vec::new();
+    }
+    let _file = state.chats.lock().unwrap();
+    chats::load(&state.dir)
+}
+
+/// Save one conversation as it is now. Checked here as well as in the panel:
+/// with keeping off, nothing reaches the disk.
+#[tauri::command(async)]
+fn assist_chats_put(state: State<'_, AppState>, chat: chats::Chat) -> Result<(), String> {
+    if !state.settings.lock().unwrap().claude_keep_chats {
+        return Ok(());
+    }
+    let _file = state.chats.lock().unwrap();
+    chats::put(&state.dir, chat)
+}
+
+/// Forget one saved conversation, whether keeping is on or not.
+#[tauri::command(async)]
+fn assist_chats_delete(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let _file = state.chats.lock().unwrap();
+    chats::delete(&state.dir, &id)
+}
+
+/// Forget every saved conversation, whether keeping is on or not.
+#[tauri::command(async)]
+fn assist_chats_clear(state: State<'_, AppState>) -> Result<(), String> {
+    let _file = state.chats.lock().unwrap();
+    chats::clear(&state.dir)
+}
+
+/// How many conversations are saved, for Settings; counted whether keeping is on or not.
+#[tauri::command(async)]
+fn assist_chats_count(state: State<'_, AppState>) -> usize {
+    let _file = state.chats.lock().unwrap();
+    chats::load(&state.dir).len()
+}
+
+/// Where kept Claude Code sessions run, for Settings to show.
+#[tauri::command]
+fn claude_sessions_dir(state: State<'_, AppState>) -> String {
+    state.dir.join(claude::SESSIONS_DIR).to_string_lossy().to_string()
 }
 
 #[derive(Serialize)]
@@ -398,6 +525,8 @@ fn main() {
         places: Mutex::new(speech::places_from(&dir)),
         servers: Arc::new(engines::Servers::default()),
         claude: Arc::new(claude::Runs::default()),
+        history: Mutex::new(()),
+        chats: Mutex::new(()),
         settings: Mutex::new(s),
         words: Mutex::new(words),
         dir,
@@ -412,8 +541,11 @@ fn main() {
             settings_get, settings_set, words_get, word_add, word_remove,
             ignored_get, ignore_add, ignore_clear, recent_get, recent_add,
             recent_clear, about, speech_info, speech_say, speech_rules,
-            speech_place_get, speech_place_set, claude_status, claude_ask,
+            speech_place_get, speech_place_set, claude_status, claude_ask, claude_edit,
             claude_cancel, claude_login, claude_login_code, claude_login_cancel,
+            assist_history_get, assist_history_add, assist_history_outcome, assist_history_clear,
+            assist_history_count, claude_sessions_dir, assist_chats_get, assist_chats_put,
+            assist_chats_delete, assist_chats_clear, assist_chats_count,
         ])
         .build(tauri::generate_context!())
         .expect("error while running mk")

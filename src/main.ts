@@ -19,6 +19,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { api, type Issue, type Settings, type View } from "./api";
 import { Assist } from "./assist";
+import { proposalsExtension } from "./assist-inline";
 import { AutoSave, blocked } from "./autosave";
 import { Editor } from "./editor";
 import { FindBar, findHighlight } from "./find";
@@ -32,7 +33,7 @@ import { SectionNav } from "./section-nav";
 import { SettingsDialog } from "./settings-ui";
 import { icons } from "./icons";
 import {
-  baseName, countWords, detectEol, dirName, hasExtension, isExternal, isMarkdownPath, readingMinutes,
+  baseName, countWords, detectEol, dirName, docKind, hasExtension, isLogPath, isExternal, isMarkdownPath, isTextPath, readingMinutes,
   resolvePath, tildify, toggleTask, withEol, type Eol,
 } from "./text";
 
@@ -40,7 +41,9 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 const win = getCurrentWindow();
 
 const MD_FILTERS = [
-  { name: "Markdown", extensions: ["md", "markdown", "mdown", "mkd", "mkdn", "mdx", "txt"] },
+  { name: "Markdown and text", extensions: ["md", "markdown", "mdown", "mkd", "mkdn", "mdx", "txt", "text", "log"] },
+  { name: "Markdown", extensions: ["md", "markdown", "mdown", "mkd", "mkdn", "mdx"] },
+  { name: "Text", extensions: ["txt", "text", "log"] },
   { name: "All files", extensions: ["*"] },
 ];
 
@@ -75,6 +78,11 @@ const newTab = (): Tab =>
 
 let doc = newTab();
 const tabs: Tab[] = [doc];
+
+/** How the current document is read: worked out from its name, so Save As can change it. */
+const kind = () => docKind(doc.path);
+/** A log is read aloud a line at a time. */
+const byLine = () => isLogPath(doc.path);
 
 const textOf = (t: Tab) => (t === doc ? editor.doc : t.state?.doc ?? Text.empty);
 const isDirty = (t: Tab) => !textOf(t).eq(t.saved);
@@ -214,6 +222,7 @@ function initPanes() {
           mirrors.fromMirror(id, trs);
         },
       });
+      m.setKind(kind());
       mirrorEditors.set(id, m);
       mirrors.add(id, m.view, (text) => m.load(text));
       return {
@@ -239,7 +248,7 @@ function initPanes() {
       pane.append(article);
       const p = new Preview(article, pane, previewHooks);
       p.setDir(preview.directory);
-      if (settings.view !== "edit") p.render(editor.text());
+      if (settings.view !== "edit") p.render(editor.text(), kind(), byLine());
       extraPreviews.set(id, p);
       return { el: pane, scroller: pane, destroy: () => extraPreviews.delete(id) };
     },
@@ -271,19 +280,20 @@ async function followLink(href: string) {
   const dir = preview.directory;
   if (!dir) { toast("Save the document first so relative links have somewhere to start from"); return; }
   const target = resolvePath(dir, href);
-  if (isMarkdownPath(target)) {
+  if (isMarkdownPath(target) || isTextPath(target)) {
     await openPath(target);
     const hash = href.split("#")[1];
     if (hash) window.setTimeout(() => preview.scrollToAnchor(hash), 60);
   } else {
-    toast(`Not a Markdown file: ${baseName(target)}`);
+    toast(`Not a Markdown or text file: ${baseName(target)}`);
   }
 }
 
 function renderPreview() {
   if (settings.view === "edit") return;
   const text = editor.text();
-  for (const p of previews()) p.render(text);
+  for (const p of previews()) p.render(text, kind(), byLine());
+  assist?.paintPreview();
   if (settings.syncScroll && settings.view === "split") syncFrom("editor");
 }
 
@@ -329,7 +339,7 @@ function openReplace() {
 /** After an edit, a new document or a new view: preview first, so its layout is current. */
 function refresh() {
   renderPreview();
-  sectionNav.set(headings(editor.text()));
+  sectionNav.set(headings(editor.text(), kind()));
   findBar.refresh();
   reader.refresh();
 }
@@ -345,6 +355,8 @@ function onUpdate(u: ViewUpdate) {
     autoSave.schedule(doc);
   }
   if (u.docChanged || u.selectionSet) updateStatus();
+  // While the Claude panel is open, what is selected in the editor is what it is asked about.
+  if (u.selectionSet && u.view.hasFocus) assist?.selectionChanged();
 }
 
 // ---------------------------------------------------------------- scroll sync
@@ -433,9 +445,10 @@ function initDivider() {
       if (stacked) {
         settings.split = (ev.clientY - rect.top) / Math.max(1, rect.height);
       } else {
-        const problems = $("problems");
-        const column = settings.problemsOpen && getComputedStyle(problems).position !== "absolute";
-        const taken = column ? problems.getBoundingClientRect().width : 0;
+        // Docked side panels (problems, Claude) take their width from the panes.
+        const taken = [$("problems"), $("assist-divider"), $("assist")]
+          .filter((p) => !p.hidden && getComputedStyle(p).position !== "absolute")
+          .reduce((w, p) => w + p.getBoundingClientRect().width, 0);
         settings.split = (ev.clientX - rect.left) / Math.max(1, rect.width - taken);
       }
       applySplit();
@@ -451,6 +464,48 @@ function initDivider() {
     div.addEventListener("pointerup", up);
   });
   div.addEventListener("dblclick", () => { settings.split = 0.5; applySplit(); saveSettingsSoon(); });
+}
+
+const ASSIST_MIN = 280;
+const ASSIST_MAX_SHARE = 0.75;
+
+function applyAssistWidth() {
+  const ws = $("workspace");
+  const w = settings.assistWidth;
+  if (w > 0) ws.style.setProperty("--assist-user", `min(${Math.max(ASSIST_MIN, Math.round(w))}px, ${ASSIST_MAX_SHARE * 100}%)`);
+  else ws.style.removeProperty("--assist-user");
+}
+
+function initAssistDivider() {
+  const div = $("assist-divider");
+  div.addEventListener("pointerdown", (e) => {
+    div.setPointerCapture(e.pointerId);
+    document.body.classList.add("dragging", "dragging-assist");
+    const move = (ev: PointerEvent) => {
+      const ws = $("workspace");
+      const rect = ws.getBoundingClientRect();
+      // The problems panel, when docked, sits to the right of Claude's.
+      const problems = $("problems");
+      const right = !problems.hidden && getComputedStyle(problems).position !== "absolute"
+        ? problems.getBoundingClientRect().left : rect.right;
+      const max = Math.max(ASSIST_MIN, rect.width * ASSIST_MAX_SHARE);
+      settings.assistWidth = Math.min(max, Math.max(ASSIST_MIN, right - ev.clientX));
+      applyAssistWidth();
+      editor.view.requestMeasure();
+    };
+    const up = () => {
+      div.removeEventListener("pointermove", move);
+      div.removeEventListener("pointerup", up);
+      document.body.classList.remove("dragging", "dragging-assist");
+      saveSettingsSoon();
+      editor.view.requestMeasure();
+    };
+    div.addEventListener("pointermove", move);
+    div.addEventListener("pointerup", up);
+  });
+  div.addEventListener("dblclick", () => {
+    settings.assistWidth = 0; applyAssistWidth(); saveSettingsSoon(); editor.view.requestMeasure();
+  });
 }
 
 // ---------------------------------------------------------------- problems panel
@@ -722,13 +777,14 @@ function updateStatus() {
   $("st-pos").textContent = `Ln ${line.number}, Col ${head - line.from + 1}${sel ? ` (${sel} selected)` : ""}`;
   window.clearTimeout(wordsTimer);
   wordsTimer = window.setTimeout(() => {
-    const w = countWords(editor.text());
+    const w = countWords(editor.text(), kind());
     $("st-words").textContent = `${w.toLocaleString()} word${w === 1 ? "" : "s"}`;
     const m = readingMinutes(w);
     $("st-read").textContent = m ? `${m} min read` : "";
   }, 150);
   $("st-eol").textContent = doc.eol === "\n" ? "LF" : "CRLF";
   $("st-dialect").textContent = settings.dialect;
+  $("st-lang").textContent = kind() === "text" ? "Plain text" : "Markdown";
 }
 let wordsTimer: number | undefined;
 
@@ -796,10 +852,18 @@ function showDoc() {
   updateStatus();
   void grammar.reset(doc.path);
   window.clearTimeout(previewTimer);
-  if (settings.view !== "edit") for (const p of previews()) p.render(editor.text());
-  sectionNav.set(headings(editor.text()));
+  setEditorKind();
+  if (settings.view !== "edit") for (const p of previews()) p.render(editor.text(), kind(), byLine());
+  assist?.paintPreview();
+  sectionNav.set(headings(editor.text(), kind()));
   findBar.refresh();
   editor.view.focus();
+}
+
+/** The editor and its mirrors read the current document as what it is. */
+function setEditorKind() {
+  editor.setKind(kind());
+  for (const m of mirrorEditors.values()) m.setKind(kind());
 }
 
 /** Make `t` current, without stashing whatever was: it may be gone. */
@@ -921,6 +985,14 @@ function newDoc() {
 
 async function save(): Promise<boolean> {
   if (!doc.path) return saveAs();
+  // The file changed on disk and could not be read: this tab holds an older
+  // version, and saving it would write over whatever was added since.
+  if (unreadable.has(doc)) {
+    const t = doc;
+    const yes = await ask(`${baseName(t.path!)} changed on disk, and mk could not read the new version. Saving writes this tab's older text over it.`,
+      { title: "Overwrite the file?", kind: "warning", okLabel: "Overwrite", cancelLabel: "Cancel" }).catch(() => false);
+    if (!yes || t !== doc || !t.path) return false;
+  }
   return writeTo(doc, doc.path);
 }
 
@@ -932,7 +1004,8 @@ async function saveAs(): Promise<boolean> {
     defaultPath: t.path ?? (home ? `${home}/Untitled.md` : "Untitled.md"),
   });
   if (!picked) return false;
-  const path = hasExtension(baseName(picked)) ? picked : `${picked}.md`;
+  // No extension typed: the one the document already has, so a text file stays one.
+  const path = hasExtension(baseName(picked)) ? picked : `${picked}.${t.path && isTextPath(t.path) ? "txt" : "md"}`;
   const was = t.path;
   const ok = await writeTo(t, path);
   if (ok && path !== was) rememberRecent(path);
@@ -940,9 +1013,12 @@ async function saveAs(): Promise<boolean> {
   if (ok && path !== was && t === doc) {
     for (const p of previews()) p.setDir(dirName(path));
     void grammar.reset(path);
-    renderPreview();
-    findBar.refresh();
+    // `notes.md` saved as `notes.txt` is now plain text, and the other way round:
+    // the editor, preview, rail, find, read-aloud and status bar all follow.
+    setEditorKind();
+    refresh();
     updateTitle();
+    updateStatus();
   }
   return ok;
 }
@@ -974,6 +1050,7 @@ async function writeNow(t: Tab, path: string) {
     t.mtime = await api.writeFile(path, withEol(snapshot.toString(), t.eol));
     t.path = path;
     t.saved = snapshot;
+    unreadable.delete(t);
     updateTitle();
   } finally {
     t.writing = false;
@@ -1046,20 +1123,44 @@ function showBanner(text: string, actions: [string, () => void][]) {
 
 function hideBanner() { $("banner").hidden = true; }
 
-async function reloadFromDisk(quiet: boolean) {
+/**
+ * The disk mtime at which a quiet reload of a tab's file last failed (it grew
+ * past the size limit, say, or was caught half-written). That version is not
+ * tried again, so a file that stays unreadable is not an error every two
+ * seconds; the next change on disk is tried, and the first success clears it.
+ * Only the first failure in a row says so.
+ */
+const unreadable = new WeakMap<Tab, { mtime: number; tries: number }>();
+/** Reads of one disk version before it is given up on: a second try catches a writer that finished within the same mtime tick. */
+const READ_TRIES = 2;
+
+async function reloadFromDisk(quiet: boolean, seen: number | null = null) {
   const t = doc;
   if (!t.path) return;
+  const savedBefore = t.saved;
   try {
     const d = await api.readFile(t.path);
     if (t !== doc) return;
+    // Typed into, or saved by mk, while the file was being read: what was read
+    // may be older than the buffer, so a quiet reload stands down and the next
+    // poll looks again (and asks, if the buffer is dirty).
+    if (quiet && (dirty() || t.saved !== savedBefore || t.writing)) return;
     doc.eol = detectEol(d.content);
     editor.replaceKeepingPlace(d.content.replace(/\r\n?/g, "\n"));
     doc.saved = editor.doc;
     doc.mtime = d.mtime;
     autoSaveWarned.delete(doc);
+    unreadable.delete(doc);
     updateTitle();
     if (!quiet) toast("Reloaded from disk");
   } catch (e) {
+    if (quiet) {
+      const prev = unreadable.get(t);
+      const first = !prev;
+      if (seen !== null) unreadable.set(t, { mtime: seen, tries: prev?.mtime === seen ? prev.tries + 1 : 1 });
+      if (first) toast(`${baseName(t.path)} changed on disk but could not be read, so this tab shows an older version until it can be: ${String(e)}`, 6000);
+      return;
+    }
     toast(String(e));
   }
 }
@@ -1075,7 +1176,11 @@ async function checkDisk() {
   if (!t.path || t.writing || t.mtime === null || !$("banner").hidden) return;
   const m = await api.fileMtime(t.path).catch(() => null);
   if (t !== doc || m === null || m === t.mtime || t.writing) return;
-  if (!dirty()) { await reloadFromDisk(true); return; }
+  if (!dirty()) {
+    const failed = unreadable.get(t);
+    if (!failed || failed.mtime !== m || failed.tries < READ_TRIES) await reloadFromDisk(true, m);
+    return;
+  }
   const seen = m;
   showBanner(`${baseName(t.path)} changed on disk.`, [
     ["Reload (lose my edits)", () => void reloadFromDisk(false)],
@@ -1100,7 +1205,7 @@ function onKey(e: KeyboardEvent) {
     // CodeMirror's replace panel keeps first claim on Esc, as before, when the
     // focus is in the editor pane (any pane) it belongs to.
     const pane = (document.activeElement as HTMLElement | null)?.closest(".cm-editor");
-    if (assist.isOpen && !pane?.querySelector(".cm-search")) { assist.close(); stop(); return; }
+    if (assist.isOpen && !pane?.querySelector(".cm-search")) { if (!assist.escape()) assist.close(); stop(); return; }
     if (!$("banner").hidden) { hideBanner(); stop(); return; }
     if (reader.active) { reader.stop(); stop(); }
     return;
@@ -1175,7 +1280,7 @@ async function boot() {
   home = await homeDir().then((h) => h.replace(/\/$/, "")).catch(() => null);
   applyTheme();
 
-  editor = new Editor($("editor-pane"), settings, [findHighlight, speakingLines], {
+  editor = new Editor($("editor-pane"), settings, [findHighlight, speakingLines, proposalsExtension], {
     onUpdate,
     keys: [],
     replaced: () => mirrors.resetAll(),
@@ -1203,6 +1308,8 @@ async function boot() {
     preview: () => (settings.view !== "edit" ? preview.el : null),
     pane: () => preview.pane,
     source: () => editor.text(),
+    kind,
+    byLine,
     editor: () => editor.view,
     editorShown: () => settings.view !== "preview",
     toast,
@@ -1217,15 +1324,17 @@ async function boot() {
   assist = new Assist($("assist"), {
     view: () => editor.view,
     title: () => (doc.path ? baseName(doc.path) : "Untitled"),
+    kind,
     preview: preview.el,
     previewShown: () => settings.view !== "edit",
+    editorShown: () => settings.view !== "preview",
     // The find bar selects its matches in the editor only while the editor is on screen.
     drivesEditor: () => settings.view !== "preview" && $("find").contains(document.activeElement),
     enabled: () => settings.assist,
     async askToEnable() {
       const yes = await ask(
-        "Ctrl+J asks Claude about the text you select. The selection, the document around it (up to about 24,000 characters), "
-        + "the file's name and the heading it is under are sent to Anthropic through Claude Code, signed in as your own account "
+        "Ctrl+J opens a conversation with Claude about the text you select. Your message, the conversation so far, the selection, the document around it (up to about 24,000 characters; "
+        + "all of it when you use Edit document), the file's name and the heading it is under are sent to Anthropic through Claude Code, signed in as your own account "
         + "(or to the provider your environment sets Claude Code to use). Nothing in the document changes unless you accept a suggestion. "
         + "You can turn this off in Settings.",
         { title: "Ask Claude about your text?", kind: "info", okLabel: "Turn on", cancelLabel: "Not now" },
@@ -1238,8 +1347,17 @@ async function boot() {
       if (/^https?:/i.test(href)) void openUrl(href).catch((e) => toast(String(e)));
     },
     toast,
-    shown: (open) => $("btn-assist").classList.toggle("on", open),
+    shown(open) {
+      $("btn-assist").classList.toggle("on", open);
+      // Docked beside the panes: they give it room, so they measure again.
+      $("workspace").classList.toggle("with-assist", open);
+      editor.view.requestMeasure();
+      sectionNav.schedule();
+    },
+    saveHistory: () => settings.claudeHistory,
+    keepChats: () => settings.claudeKeepChats,
   });
+  void assist.loadChats();
 
   settingsDialog = new SettingsDialog($("settings") as HTMLDialogElement, {
     current: () => settings,
@@ -1250,6 +1368,7 @@ async function boot() {
     relint() { void savingSettings.then(() => grammar.schedule(0)); },
     ignoredCount: () => grammar.ignoredCount,
     clearIgnored: () => void grammar.clearIgnored(),
+    clearChats: () => assist.forgetChats(),
     speech: {
       choices: () => voiceChoices(reader),
       info: () => reader.speechInfo(),
@@ -1299,6 +1418,8 @@ async function boot() {
     b.onclick = () => setView(b.dataset.view as View);
   }
   initDivider();
+  initAssistDivider();
+  applyAssistWidth();
   initPanes();
 
   editor.view.scrollDOM.addEventListener("scroll", () => onScroll("editor", editor.view.scrollDOM), { passive: true });

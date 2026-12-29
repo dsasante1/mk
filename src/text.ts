@@ -26,11 +26,12 @@ const WORD = /[\p{L}\p{N}]+(?:['’][\p{L}]+)*/gu;
  * something anyone reads at 230 words a minute, and counting it makes the
  * reading time a lie for exactly the documents that have one.
  */
-export function countWords(md: string): number {
+export function countWords(md: string, kind: DocKind = "markdown"): number {
   let n = 0;
   let fence: string | null = null;
   for (const line of md.split("\n")) {
-    const m = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+    // A text file has no code fences: ``` there is just characters.
+    const m = kind === "markdown" ? /^\s{0,3}(`{3,}|~{3,})/.exec(line) : null;
     if (m) {
       if (fence === null) { fence = m[1]; continue; }
       if (m[1][0] === fence[0] && m[1].length >= fence.length) { fence = null; continue; }
@@ -120,6 +121,36 @@ function normalise(segs: string[]): string[] {
 
 export function isMarkdownPath(path: string): boolean {
   return /\.(md|markdown|mdown|mkd|mkdn|mdx)$/i.test(beforeQuery(path));
+}
+
+/**
+ * A file path, not a link: `#` and `?` are ordinary characters in a file's
+ * name (`todo #2.txt`), so nothing is cut. Link targets have lost their
+ * fragment and query in `resolvePath` before they get here.
+ */
+export function isTextPath(path: string): boolean {
+  return /\.(txt|text|log)$/i.test(path);
+}
+
+/**
+ * How a document is read: as Markdown, or as plain text, where `#`, `*` and
+ * `<tag>` are just characters. Worked out from the name every time, so Save As
+ * to `notes.txt` makes an Untitled tab plain text. Anything that is not
+ * plainly a text file, Untitled included, stays Markdown.
+ */
+export type DocKind = "markdown" | "text";
+
+/**
+ * A log: plain text read aloud a line at a time, since a log line is a record
+ * whether or not it ends in a full stop. Only read-aloud and the preview's
+ * markup differ from any other text file.
+ */
+export function isLogPath(path: string | null): boolean {
+  return !!path && /\.log$/i.test(path);
+}
+
+export function docKind(path: string | null): DocKind {
+  return path && isTextPath(path) ? "text" : "markdown";
 }
 
 /** GitHub's heading anchor: lower-cased, punctuation dropped, spaces to dashes. */
