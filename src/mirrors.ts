@@ -9,6 +9,7 @@
 // recipe for a split view, generalised to several.
 
 import { Annotation, Transaction, type EditorState, type TransactionSpec } from "@codemirror/state";
+import { mapSelection } from "./selection";
 
 /** On a passed-on change: the pane it came from, 0 for the primary. */
 export const fromPane = Annotation.define<number>();
@@ -50,7 +51,9 @@ export class Mirrors {
           if (id === origin) continue;
           // One that has drifted cannot take the change; it is put right below.
           if (m.view.state.doc.length !== tr.changes.length) continue;
-          m.view.dispatch({ changes: tr.changes, annotations: fromPane.of(0) });
+          // Mapped here, not by CodeMirror: its mapping can invert a range the
+          // change surrounds, and the next keystroke in this pane would throw.
+          m.view.dispatch({ changes: tr.changes, selection: mapSelection(m.view.state.selection, tr.changes), annotations: fromPane.of(0) });
         }
       }
     });

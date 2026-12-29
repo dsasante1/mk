@@ -9,8 +9,8 @@
 
 import DOMPurify from "dompurify";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { render } from "./markdown";
-import { isExternal, resolvePath } from "./text";
+import { renderDoc } from "./markdown";
+import { isExternal, resolvePath, type DocKind } from "./text";
 
 const ID_PREFIX = "user-content-";
 
@@ -23,6 +23,8 @@ export class Preview {
   private dir: string | null = null;
   private blocks: { line: number; el: HTMLElement }[] = [];
   private lastSrc: string | null = null;
+  private lastKind: DocKind = "markdown";
+  private lastByLine = false;
 
   constructor(readonly el: HTMLElement, readonly pane: HTMLElement, private hooks: PreviewHooks) {
     el.addEventListener("click", (e) => this.onClick(e));
@@ -32,10 +34,13 @@ export class Preview {
     if (dir !== this.dir) { this.dir = dir; this.lastSrc = null; }
   }
 
-  render(src: string) {
-    if (src === this.lastSrc) return;
+  /** `byLine`: a log, read aloud a line at a time (`renderPlain`). */
+  render(src: string, kind: DocKind = "markdown", byLine = false) {
+    if (src === this.lastSrc && kind === this.lastKind && byLine === this.lastByLine) return;
     this.lastSrc = src;
-    const html = DOMPurify.sanitize(render(src), {
+    this.lastKind = kind;
+    this.lastByLine = byLine;
+    const html = DOMPurify.sanitize(renderDoc(src, kind, byLine), {
       SANITIZE_NAMED_PROPS: true,
       ADD_ATTR: ["data-line", "data-task-line"],
       FORBID_TAGS: ["style", "form"],

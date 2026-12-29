@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildRequest, cleanReplacement, contextFor } from "./assist-text";
+import { buildDocumentEdit, buildRequest, cleanReplacement, contextFor, splitReplacement, transcript, type Turn } from "./assist-text";
 
 const DOC = "# Notes\n\nIntro line.\n\n## Weather\n\nThe forecast was ephemeral at best.\n";
 
@@ -103,5 +103,48 @@ describe("what is sent", () => {
   it("repeats a selection that could not be placed in the document", () => {
     const ctx = { ...contextFor("Some text.", 0, 0, "a.md"), selection: "bold words" };
     expect(buildRequest("explain", ctx).prompt).toContain("<selection>bold words</selection>");
+  });
+});
+
+describe("the conversation sent with a request", () => {
+  const turns: Turn[] = [
+    { role: "you", text: "What is a preamble?" },
+    { role: "claude", text: "The opening recital." },
+    { role: "you", text: "Make it clearer" },
+    { role: "claude", text: "<replacement>Clearer.</replacement>" },
+  ];
+
+  it("keeps the newest turns whole and says when older ones were left out", () => {
+    expect(transcript([])).toBe("");
+    const all = transcript(turns);
+    expect(all).toContain("<person>\nWhat is a preamble?\n</person>\n<you>\nThe opening recital.\n</you>");
+    expect(all).not.toContain("left out");
+    const cut = transcript(turns, 90);
+    expect(cut).not.toContain("What is a preamble?");
+    expect(cut).toContain("<replacement>Clearer.</replacement>");
+    expect(cut).toContain("[Earlier turns left out.]");
+  });
+
+  it("goes before the document, and the system prompt says how to read it", () => {
+    const ctx = contextFor("A b c.", 2, 3, "n.md");
+    const first = buildRequest("ask", ctx, "Why?");
+    expect(first.prompt).not.toContain("<conversation>");
+    expect(first.system).not.toContain("conversation");
+    const next = buildRequest("ask", ctx, "do it", turns, true);
+    expect(next.prompt.indexOf("<conversation>")).toBeLessThan(next.prompt.indexOf("<document"));
+    expect(next.system).toContain("continues a conversation");
+    expect(next.system).toContain("<replacement>");
+    // A rewrite has its own rules: no offer to make one.
+    expect(buildRequest("shorter", ctx, "", turns, true).system).not.toContain("agrees to a change you offered");
+    expect(buildDocumentEdit(ctx, "Fix it", turns).prompt).toContain("<conversation>");
+  });
+});
+
+describe("a replacement offered in an answer", () => {
+  it("is split from what Claude said around it", () => {
+    expect(splitReplacement("Just an answer.")).toEqual({ note: "Just an answer.", replacement: null, open: false });
+    expect(splitReplacement("Tightened it.\n<replacement>\nNew text.\n</replacement>\n"))
+      .toEqual({ note: "Tightened it.", replacement: "New text.", open: false });
+    expect(splitReplacement("Here:<replacement>Half")).toEqual({ note: "Here:", replacement: null, open: true });
   });
 });

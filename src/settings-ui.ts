@@ -25,6 +25,8 @@ export interface SettingsHooks {
   relint(): void;
   ignoredCount(): number;
   clearIgnored(): void;
+  /** Delete the saved conversations, and the open panel's copies, so nothing writes them back. */
+  clearChats(): Promise<void>;
   speech: {
     /** The voices to offer, as select options. */
     choices(): Promise<{ value: string; label: string }[]>;
@@ -188,9 +190,48 @@ export class SettingsDialog {
     body.append(this.text("Account folder", s.claudeConfigDir, "Claude Code's own (~/.claude)", (v) => this.set({ claudeConfigDir: v.trim() })));
     body.append(h("p", { class: "hint" },
       "Select a word or passage and press Ctrl+J to have it explained or rewritten. Text selected in the preview can be asked about; to rewrite it, select it in the editor. ",
-      "mk runs Claude Code, signed in as your own account, with its tools turned off; the selection and the document around it go to Anthropic. ",
-      "A rewrite is shown first and changes the document only when you accept it. ",
+      "mk runs Claude Code, signed in as your own account; the selection and the document around it go to Anthropic. ",
+      "Edit document sends the whole document and lets Claude Code edit a copy of it in a temporary folder. ",
+      "A rewrite or document edit is shown first and changes the document only when you accept it. ",
       "The account folder is Claude Code's ", h("code", {}, "CLAUDE_CONFIG_DIR"), ": point it at another folder to use another account, and sign in from the Claude panel."));
+
+    body.append(this.toggle("Full access: every Claude Code tool, no permission prompts", s.claudeFullAccess, (v) => this.set({ claudeFullAccess: v })));
+    body.append(h("p", { class: "hint" },
+      "On, Claude Code runs as it does in a terminal: it can read and edit any file you can, run commands, search the web and use your MCP servers, ",
+      "with your own settings, hooks and CLAUDE.md, and never stops to ask. Text in a document you ask about can steer it too, so turn this off for documents you do not trust. ",
+      "Off, an ask has no tools and a document edit reaches only a temporary copy."));
+
+    // History: the panel's own, and Claude Code's sessions.
+    body.append(this.toggle("Keep conversations after mk closes", s.claudeKeepChats, (v) => this.set({ claudeKeepChats: v })));
+    const forgetChats = h("button", {}, "Clear saved conversations") as HTMLButtonElement;
+    forgetChats.hidden = true;
+    forgetChats.onclick = () => void this.hooks.clearChats().then(() => { forgetChats.hidden = true; }).catch((e) => { forgetChats.textContent = String(e); });
+    void api.chatsCount().then((n) => {
+      if (!n) return;
+      forgetChats.textContent = `Clear saved conversations (${n})`;
+      forgetChats.hidden = false;
+    }).catch(() => {});
+    body.append(h("p", { class: "hint" },
+      "Saved in assist-chats.json in mk's settings folder (the last 50, readable by you alone), with the selected text and Claude's answers in them, ",
+      "so a conversation carries on after a restart. Off, they last until mk closes."), h("div", { class: "field" }, forgetChats));
+    body.append(this.toggle("Keep a history of questions and answers", s.claudeHistory, (v) => this.set({ claudeHistory: v })));
+    const forget = h("button", {}, "Clear saved history") as HTMLButtonElement;
+    forget.hidden = true;
+    forget.onclick = () => void api.historyClear().then(() => { forget.hidden = true; }).catch((e) => { forget.textContent = String(e); });
+    void api.historyCount().then((n) => {
+      if (!n) return;
+      forget.textContent = `Clear saved history (${n} ${n === 1 ? "entry" : "entries"})`;
+      forget.hidden = false;
+    }).catch(() => {});
+    body.append(h("div", { class: "field" }, forget));
+    body.append(this.toggle("Let Claude Code keep each request as a session", s.claudeKeepSessions, (v) => this.set({ claudeKeepSessions: v })));
+    const where = h("code", {}, "claude-sessions");
+    void api.claudeSessionsDir().then((d) => { where.textContent = d; }).catch(() => {});
+    body.append(h("p", { class: "hint" },
+      "The Claude panel's History button shows what was asked since mk started. With a history kept, it also shows earlier ones: the selection, the question and the answer ",
+      "(not the text sent around them) are saved, the last 100, in assist-history.json in mk's settings folder, readable by you alone. Turning this off stops saving but keeps the file until you clear it. ",
+      "Letting Claude Code keep sessions runs every request in one folder, ", where, ", where ", h("code", {}, "claude --resume"),
+      " lists them by name. Claude Code then stores each request whole, the document text sent with it included, among its own sessions (in ~/.claude, or the account folder above), until you delete them there."));
 
     // ---- grammar ----
     body.append(h("h3", {}, "Harper"));

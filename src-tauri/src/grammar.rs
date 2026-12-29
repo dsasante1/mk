@@ -91,7 +91,7 @@ pub struct Rule {
 type Reply = Sender<Result<Vec<Issue>, String>>;
 
 enum Job {
-    Lint { text: String, reply: Reply },
+    Lint { text: String, markdown: bool, reply: Reply },
     Configure(Config),
     Rules(Sender<Vec<Rule>>),
 }
@@ -113,9 +113,11 @@ impl Grammar {
 
     /// Blocks until the lint is done or superseded. Call it off the main
     /// thread.
-    pub fn lint(&self, text: String) -> Result<Vec<Issue>, String> {
+    /// `markdown` false reads the text as plain prose: backticks and
+    /// indented lines are words to check, not code to skip.
+    pub fn lint(&self, text: String, markdown: bool) -> Result<Vec<Issue>, String> {
         let (reply, rx) = channel();
-        self.tx.send(Job::Lint { text, reply }).map_err(|_| "the grammar thread has stopped".to_string())?;
+        self.tx.send(Job::Lint { text, markdown, reply }).map_err(|_| "the grammar thread has stopped".to_string())?;
         rx.recv().map_err(|_| "the grammar thread has stopped".to_string())?
     }
 
@@ -166,8 +168,12 @@ impl Engine {
         }
     }
 
-    fn lint(&mut self, text: &str) -> Vec<Issue> {
-        let doc = Document::new_markdown_default(text, &*self.dict);
+    fn lint(&mut self, text: &str, markdown: bool) -> Vec<Issue> {
+        let doc = if markdown {
+            Document::new_markdown_default(text, &*self.dict)
+        } else {
+            Document::new_plain_english(text, &*self.dict)
+        };
         let source = doc.get_source();
         let utf16 = Utf16Map::new(source);
         let mut out = Vec::new();
@@ -202,26 +208,26 @@ impl Engine {
 fn worker(rx: Receiver<Job>, config: Config) {
     let mut engine = Engine::new(config);
     while let Ok(first) = rx.recv() {
-        let mut latest: Option<(String, Reply)> = None;
+        let mut latest: Option<(String, bool, Reply)> = None;
         let mut job = Some(first);
         while let Some(j) = job {
             match j {
                 Job::Configure(c) => engine.reconfigure(c),
                 Job::Rules(reply) => { let _ = reply.send(engine.rules()); }
-                Job::Lint { text, reply } => {
-                    if let Some((_, old)) = latest.replace((text, reply)) {
+                Job::Lint { text, markdown, reply } => {
+                    if let Some((_, _, old)) = latest.replace((text, markdown, reply)) {
                         let _ = old.send(Err("superseded".into()));
                     }
                 }
             }
             job = rx.try_recv().ok();
         }
-        if let Some((text, reply)) = latest {
+        if let Some((text, markdown, reply)) = latest {
             // A panic inside Harper on one odd document must not end checking
             // for the rest of the session, which is what a dead thread would
             // mean. The engine may be half-way through mutating its caches,
             // so it is rebuilt rather than trusted.
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.lint(&text))) {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.lint(&text, markdown))) {
                 Ok(issues) => { let _ = reply.send(Ok(issues)); }
                 Err(_) => {
                     let _ = reply.send(Err("Harper failed on this document".into()));
@@ -300,7 +306,22 @@ mod tests {
     use super::*;
 
     fn lint(config: Config, text: &str) -> Vec<Issue> {
-        Engine::new(config).lint(text)
+        Engine::new(config).lint(text, true)
+    }
+
+    #[test]
+    fn plain_text_checks_what_markdown_calls_code() {
+        // In a .txt file backticks and a four-space indent are just text.
+        let text = "Fine text.\n\n    an indented teh line\n\nInline `qwzxv` and *teh* too.\n";
+        let plain = Engine::new(Config::default()).lint(text, false);
+        let words: Vec<&str> = plain.iter().map(|i| i.text.as_str()).collect();
+        assert!(words.contains(&"qwzxv"), "{words:?}");
+        // More than one rule may flag a word; count places, not lints.
+        let mut tehs: Vec<usize> = plain.iter().filter(|i| i.text == "teh").map(|i| i.from).collect();
+        tehs.dedup();
+        assert_eq!(tehs.len(), 2, "{words:?}");
+        let md = Engine::new(Config::default()).lint(text, true);
+        assert!(md.iter().all(|i| i.text != "qwzxv"), "{md:?}");
     }
 
     #[test]
@@ -377,11 +398,11 @@ mod tests {
     fn stale_lints_are_superseded() {
         let g = Grammar::start(Config::default());
         // Warm the engine so both requests below queue behind one job.
-        g.lint("Warm.\n".into()).unwrap();
+        g.lint("Warm.\n".into(), true).unwrap();
         let (r1, rx1) = channel();
         let (r2, rx2) = channel();
-        g.tx.send(Job::Lint { text: "First.\n".into(), reply: r1 }).unwrap();
-        g.tx.send(Job::Lint { text: "Second.\n".into(), reply: r2 }).unwrap();
+        g.tx.send(Job::Lint { text: "First.\n".into(), markdown: true, reply: r1 }).unwrap();
+        g.tx.send(Job::Lint { text: "Second.\n".into(), markdown: true, reply: r2 }).unwrap();
         let first = rx1.recv().unwrap();
         let second = rx2.recv().unwrap();
         // The first may have been taken alone before the second arrived;

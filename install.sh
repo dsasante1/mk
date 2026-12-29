@@ -4,7 +4,9 @@
 # What lands in ~/.local/bin is a small launcher rather than a copy, pointing
 # at the build — so a later `npx tauri build --no-bundle` is picked up without
 # reinstalling. The desktop entry registers mk for Markdown files, so it shows
-# up under "Open With" in the file manager.
+# up under "Open With" in the file manager. It is not registered for
+# text/plain: every script, CSV and patch is a kind of text/plain, and mk would
+# be offered for all of them. Open a .txt file from mk, or with `mk notes.txt`.
 set -euo pipefail
 cd "$(dirname "$0")"
 REPO="$PWD"
